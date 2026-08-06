@@ -1,0 +1,291 @@
+<h1>COMP315 AI Software Test &amp; MLOps — Term Project</h1>
+<p><strong>Project:</strong> Automated obesity classification with TFX and Apache Airflow<br />
+<strong>Section:</strong> [SECTION NUMBER]<br />
+<strong>Team:</strong> [TEAM NUMBER]<br />
+<strong>Members:</strong> [NAMES AND STUDENT NUMBERS]<br />
+<strong>Date:</strong> [SUBMISSION DATE]</p>
+<h2>Table of contents</h2>
+<ol>
+<li>Rationale and scope</li>
+<li>Dataset and assumptions</li>
+<li>Design</li>
+<li>Data validation results</li>
+<li>Model training and TensorBoard</li>
+<li>TFMA performance and fairness</li>
+<li>What-If analysis</li>
+<li>Reflection and production recommendations</li>
+<li>Conclusion</li>
+<li>References</li>
+<li>Appendices</li>
+</ol>
+<h2>1. Rationale and scope</h2>
+<p>The goal is to predict the supplied binary <code>Obese</code> outcome from eating habits,
+physical characteristics, and lifestyle attributes. The main learning objective
+is not merely to fit a classifier: it is to implement a repeatable, inspectable,
+and deployment-gated ML workflow. TFX represents data, schema, validation,
+transformation, model, evaluation, blessing, and pushed model outputs as tracked
+artifacts. Apache Airflow schedules and monitors the components. TFMA evaluates
+both aggregate quality and performance across meaningful subgroups.</p>
+<p>The prototype covers ingestion, validation, feature engineering, training,
+baseline resolution, sliced evaluation, fairness indicators, and conditional
+deployment. It does not diagnose obesity, recommend treatment, or establish
+causal relationships. Any real clinical use would require clinical validation,
+privacy and safety reviews, substantially stronger representativeness evidence,
+and continuous monitoring.</p>
+<h2>2. Dataset and assumptions</h2>
+<p>The supplied CSV contains 2,111 examples. The binary class distribution is
+1,204 not-obese records (57.0%) and 907 obese records (43.0%), so extreme class
+imbalance is not present. There are eight numeric features (<code>Age</code>, <code>Height</code>,
+<code>Weight</code>, <code>FCVC</code>, <code>NCP</code>, <code>CH2O</code>, <code>FAF</code>, and <code>TUE</code>) and eight categorical
+features (<code>Gender</code>, family history, <code>FAVC</code>, <code>SMOKE</code>, <code>CAEC</code>, <code>SCC</code>, <code>CALC</code>, and
+<code>MTRANS</code>). The source README reports no missing values, observations from
+Mexico, Peru, and Colombia, and a mixture of 23% real and 77% synthetically
+generated records.</p>
+<p>The CSV also contains <code>NObeyesdad</code>, the original seven-class weight-status
+target. The binary <code>Obese</code> label was directly derived from this value. We assume
+<code>NObeyesdad</code> would not be available independently at prediction time and exclude
+it as target leakage. We retain <code>Weight</code> and <code>Height</code> because they are legitimate
+measured inputs, while recognizing that they make the task close to learning a
+BMI boundary and may dominate lifestyle signals.</p>
+<p>Other assumptions are that the supplied row order is suitable for ExampleGen's
+deterministic 2:1 span split, category spelling remains consistent, and a 0.5
+decision threshold is acceptable for the classroom prototype. These assumptions
+must be revisited for a real deployment.</p>
+<h2>3. Design</h2>
+<p>The pipeline contains the following directed flow:</p>
+<pre><code class="language-text">CsvExampleGen → StatisticsGen → SchemaGen → ExampleValidator
+       │                               │
+       └──────────────→ Transform → Trainer ───────────┐
+                                                       ↓
+LatestBlessedModel Resolver ─────────────────────→ Evaluator → Pusher
+</code></pre>
+<p><code>CsvExampleGen</code> reads the data directory, creates a default 2:1 training/eval
+split, and writes compressed TFRecords. <code>StatisticsGen</code> computes feature
+distributions and missingness. <code>SchemaGen</code> infers types, domains, and shapes.
+<code>ExampleValidator</code> compares each split to that schema. <code>Transform</code> applies the
+same learned transformations during training and serving: z-score scaling for
+numeric values and vocabulary lookup with an out-of-vocabulary bucket for
+categorical values.</p>
+<p>The Keras network embeds each categorical input, concatenates the embeddings
+with scaled numeric inputs, and uses dense layers of 64 and 32 units with 20%
+dropout. It optimizes binary cross entropy with Adam and logs loss, binary
+accuracy, and AUC to TensorBoard. Early stopping monitors validation AUC.
+The exported SavedModel accepts serialized raw <code>tf.Example</code> values and includes
+the Transform graph, which prevents training-serving skew.</p>
+<p>TFMA evaluates the overall dataset and slices by <code>Gender</code> and
+<code>family_history_with_overweight</code>. Gender is a sensitive demographic feature;
+family history is an interesting risk-factor grouping. Metrics include example
+count, binary accuracy, AUC, precision, recall, a confusion matrix plot, and
+Fairness Indicators at threshold 0.5. Candidates must reach the prototype floors
+of 0.50 accuracy and 0.45 AUC. Later candidates must also improve both by at
+least 0.0001 over the latest blessed model. These deliberately low floors let
+the assignment demonstrate gated deployment on the supplied weak sample and do
+not imply production readiness. Pusher copies only a blessed candidate.</p>
+<h2>4. Data validation results</h2>
+<p>Run <code>python inspect_artifacts.py</code> and paste the relevant console output and
+schema excerpt here.</p>
+<p><strong>Artifact URIs:</strong> ExampleGen wrote artifact 2 with 1,381 training and 730
+evaluation examples. StatisticsGen wrote artifact 4, SchemaGen artifact 5, and
+ExampleValidator artifact 6 under <code>outputs/obesity_pipeline/</code>. The complete
+absolute paths and feature summaries are saved in
+<code>outputs/artifact_inspection.txt</code>.</p>
+<p><strong>Observed result:</strong> Both train and eval splits were HEALTHY with no anomalies.
+All 18 columns were present with zero missing values. For example, training Age
+ranged from 14 to 61 (mean 37.35), Weight from 39.0 to 172.9 kg (mean 105.6),
+and the binary target mean was 0.4352. The eval target mean was 0.4192.</p>
+<p>The expected schema contains 18 columns: 16 legitimate predictors, one original
+seven-class target, and one binary label. String domains should list the known
+categories, numeric columns should have the inferred numeric type and shape, and
+the binary label should have values 0 and 1. A no-anomaly result does not prove
+semantic correctness; it means the eval split conforms to a schema inferred
+from the training statistics. Leakage, incorrect labels, duplicate rows, and
+unrepresentative sampling can all pass schema validation.</p>
+<p><strong>What validation caught or could catch:</strong> Compared with visually scanning raw
+CSV rows, the automated stage checks every value across both splits for type,
+presence, domain, and distribution consistency. In future batches it would make
+new categories, missing required inputs, numeric/type changes, or strong skew
+visible before training. The important issue found during design—not by the
+automatic schema check—was target leakage through <code>NObeyesdad</code>; this shows why
+automated validation and domain review are complementary.</p>
+<h2>5. Model training and TensorBoard</h2>
+<p>Insert the TensorBoard Scalars screenshot here. In the controlled 0.20-dropout
+run, early stopping ended after epoch 4 and restored the epoch-1 weights.</p>
+<ul>
+<li>Epoch-4 training loss was 0.6645; validation loss was 0.6932.</li>
+<li>Epoch-4 training accuracy was 0.6028; validation accuracy was 0.5625.</li>
+<li>Epoch-4 training AUC was 0.6204; validation AUC was 0.4904. The best
+  validation AUC was 0.4930 at epoch 1.</li>
+<li>Fit diagnosis: training AUC rose while validation AUC remained near 0.50 and
+  validation loss increased. This is mild overfitting on data with very weak
+  usable signal, not evidence that a larger network is needed.</li>
+</ul>
+<p>Overfitting would appear as continued training improvement while validation loss
+rises or validation AUC declines. Underfitting would appear as weak and similar
+training/validation performance. Early stopping limits unnecessary epochs but
+does not replace validation on genuinely independent data.</p>
+<h2>6. TFMA performance and fairness</h2>
+<p>Execute <code>notebooks/tfma_analysis.ipynb</code>, capture each rendered view, and fill the
+table from the actual run.</p>
+<table>
+<thead>
+<tr>
+<th>Slice</th>
+<th style="text-align: right;">Count</th>
+<th style="text-align: right;">Accuracy</th>
+<th style="text-align: right;">AUC</th>
+<th style="text-align: right;">Precision</th>
+<th style="text-align: right;">Recall</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Overall</td>
+<td style="text-align: right;">730</td>
+<td style="text-align: right;">0.5753</td>
+<td style="text-align: right;">0.4892</td>
+<td style="text-align: right;">0.4474</td>
+<td style="text-align: right;">0.0556</td>
+</tr>
+<tr>
+<td>Gender=Female</td>
+<td style="text-align: right;">362</td>
+<td style="text-align: right;">0.6077</td>
+<td style="text-align: right;">0.4483</td>
+<td style="text-align: right;">0.3529</td>
+<td style="text-align: right;">0.0438</td>
+</tr>
+<tr>
+<td>Gender=Male</td>
+<td style="text-align: right;">368</td>
+<td style="text-align: right;">0.5435</td>
+<td style="text-align: right;">0.5274</td>
+<td style="text-align: right;">0.5238</td>
+<td style="text-align: right;">0.0651</td>
+</tr>
+<tr>
+<td>family history=no</td>
+<td style="text-align: right;">383</td>
+<td style="text-align: right;">0.5953</td>
+<td style="text-align: right;">0.5261</td>
+<td style="text-align: right;">0.4444</td>
+<td style="text-align: right;">0.0789</td>
+</tr>
+<tr>
+<td>family history=yes</td>
+<td style="text-align: right;">347</td>
+<td style="text-align: right;">0.5533</td>
+<td style="text-align: right;">0.4516</td>
+<td style="text-align: right;">0.4545</td>
+<td style="text-align: right;">0.0325</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Interpretation:</strong> The Female slice had the lowest AUC, 0.4483, which is 0.0409
+below the already weak overall AUC. The Male slice had the lowest accuracy,
+0.5435, which is 0.0318 below overall. Family-history=yes had recall of only
+0.0325. All recalls were extremely low because the fitted scores rarely crossed
+0.5; therefore, the apparently moderate accuracy mostly reflects predicting the
+majority negative class and is not adequate evidence of usefulness.
+Overall accuracy alone averages errors across groups and can hide differences in
+false positives, false negatives, or ranking quality. For a health-related
+classifier, false negatives and false positives have different consequences,
+so accuracy and AUC must be read alongside recall, precision, and the confusion
+matrix. A disparity is evidence for investigation, not proof that gender or
+family history causes the outcome.</p>
+<p>Potential causes of slice gaps include unequal real-data representation,
+different feature distributions, unmeasured variables, and artifacts introduced
+by synthetic oversampling. Responses include collecting consented,
+representative data for underrepresented and intersectional groups; auditing
+synthetic generation; checking label quality; calibrating thresholds with a
+clearly stated objective; and monitoring slice metrics after release.</p>
+<p><strong>Two-run comparison:</strong> With the seed and every other setting fixed, dropout
+0.10 produced accuracy 0.5685 and AUC 0.4869. Dropout 0.20 produced accuracy
+0.5753 (+0.0068) and AUC 0.4892 (+0.0023). Female AUC moved only from 0.4477 to
+0.4483. Both candidates were rejected against the earlier blessed baseline,
+whose accuracy/AUC were 0.5521/0.4983: the candidates improved accuracy but
+degraded AUC. The Resolver/Evaluator/Pusher gate therefore behaved correctly,
+and neither hyperparameter result justifies deployment as an effective model.</p>
+<h2>7. What-If analysis</h2>
+<p>Run <code>python counterfactual_analysis.py</code>, use its near-threshold record in the
+What-If UI, and insert three counterfactual screenshots plus the Performance &amp;
+Fairness threshold screenshot.</p>
+<ol>
+<li><strong>Weight change:</strong> For the selected near-threshold case, increasing Weight by
+   20 kg to 155.5 changed predicted probability from 0.49998 to 0.47227.
+   Interpret whether the direction is plausible and note that this is a model
+   response, not proof that changing weight causes a particular clinical state.</li>
+<li><strong>Physical activity change:</strong> Setting <code>FAF</code> to 3 left the displayed
+   probability unchanged at 0.49998 for this case.
+   State whether the model reacts strongly or weakly and what that suggests
+   about reliance on lifestyle variables relative to anthropometric variables.</li>
+<li><strong>Family-history change:</strong> Flipping family history to <code>no</code> changed probability
+   from 0.49998 to 0.50205 and crossed the 0.5 class threshold. Explain
+   whether a non-actionable inherited attribute materially changes the decision
+   and whether that behavior is appropriate for the intended use.</li>
+</ol>
+<p><strong>Threshold analysis:</strong> On all 2,111 examples at threshold 0.5, the Female group
+had TPR 0.2023 and FPR 0.1137; the Male group had TPR 0.2264 and FPR 0.1407.
+At 0.4 the predicted-positive rates rose to 72.5% and 71.0%, while at 0.6 they
+fell below 1.5%. This shows strong threshold sensitivity around a compressed,
+poorly separated score distribution. Threshold selection trades false positives for
+false negatives; it should be based on a defined use case and costs, never chosen
+only to make one dashboard metric look equal.</p>
+<p><strong>Partial dependence:</strong> Screenshot <code>outputs/what_if/partial_dependence.html</code>.
+The largest fitted trend was counterintuitive: mean predicted probability fell
+from about 0.501 at the minimum Weight grid point to 0.383 at the maximum. FCVC,
+FAF, and TUE trended upward modestly. These patterns reinforce that the sample
+does not preserve a credible obesity relationship. Partial dependence averages predictions over combinations
+that may not all be realistic and should not be read causally.</p>
+<h2>8. Reflection and production recommendations</h2>
+<p><strong>What ExampleValidator added.</strong> It turns assumptions about data contracts into
+repeatable checks and records results in MLMD. It can detect anomalies scattered
+across thousands of rows that manual inspection would miss. It did not detect
+the semantic leakage column, reinforcing the need for domain-informed review.</p>
+<p><strong>What slicing added.</strong> Aggregate performance answers how the model behaves on
+average. Slicing reveals whether that average masks a weaker group and whether a
+hyperparameter improvement is shared across groups. Fill in the concrete result
+from Section 6 rather than making a generic fairness claim.</p>
+<p><strong>What What-If added.</strong> Counterfactuals expose local sensitivity: which changes
+move an individual prediction and which barely matter. They can reveal unstable
+decisions near 0.5 and excessive reliance on weight/height. They do not represent
+real interventions unless the changed input is feasible and causal assumptions
+are justified.</p>
+<p>For production we would use time- or site-based train/validation/test splits;
+add schema environments for training versus serving; validate drift and skew;
+version data and code; tune and calibrate on an independent set; test the serving
+signature; add model cards and approval ownership; protect health-related data;
+monitor latency, input drift, calibration, and sliced outcomes; define rollback
+and retraining policies; and use canary deployment rather than direct promotion.</p>
+<p>The largest limitations are that 77% of records are reported as synthetic, the
+population covers only three countries, the split is not an external clinical
+validation cohort, and the target largely follows weight status. Gender is
+binary in this dataset, excluding other identities. Country and socioeconomic
+context are absent. The model therefore has limited external validity and must
+not be described as a medical diagnostic system.</p>
+<h2>9. Conclusion</h2>
+<p>This project demonstrates a complete, auditable TFX workflow orchestrated by
+Airflow. It validates data, applies reusable transformations, trains and logs a
+Keras model, evaluates overall and sliced quality, compares against the latest
+blessed baseline, and gates deployment. Its most important engineering lesson is
+that pipeline success and high aggregate accuracy are necessary but insufficient:
+semantic leakage review, slice analysis, counterfactual inspection, and honest
+limitations are required to judge whether an ML system is trustworthy.</p>
+<h2>10. References</h2>
+<ol>
+<li>Palechor, F. M., &amp; de la Hoz Manotas, A. (2019). <em>Estimation of Obesity
+   Levels Based On Eating Habits and Physical Condition</em>. UCI Machine Learning
+   Repository. https://doi.org/10.24432/C5H31Z</li>
+<li>TensorFlow. <em>TFX User Guide</em>. https://www.tensorflow.org/tfx/guide</li>
+<li>TensorFlow. <em>TensorFlow Data Validation</em>. https://www.tensorflow.org/tfx/data_validation/get_started</li>
+<li>TensorFlow. <em>TensorFlow Transform</em>. https://www.tensorflow.org/tfx/transform/get_started</li>
+<li>TensorFlow. <em>TensorFlow Model Analysis</em>. https://www.tensorflow.org/tfx/model_analysis/get_started</li>
+<li>Apache Software Foundation. <em>Apache Airflow Documentation</em>. https://airflow.apache.org/docs/</li>
+</ol>
+<h2>11. Appendices</h2>
+<ul>
+<li>Appendix 1: <code>MEETING_REGISTER.md</code>, completed with actual meetings.</li>
+<li>Appendix 2: Airflow run and task-log screenshots.</li>
+<li>Appendix 3: TensorBoard screenshots.</li>
+<li>Appendix 4: TFMA and What-If screenshots.</li>
+<li>Appendix 5: source-code listing or repository link and team peer evaluation.</li>
+</ul>

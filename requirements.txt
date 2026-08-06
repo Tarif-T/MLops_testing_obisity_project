@@ -1,0 +1,13 @@
+# Versions verified with the supplied course environment (Python 3.7).
+tfx==1.12.0
+tensorflow==2.11.0
+tensorflow-model-analysis==0.43.0
+tensorflow-transform==1.12.0
+tensorflow-data-validation==1.12.0
+apache-airflow==2.2.5
+apache-beam==2.46.0
+witwidget==1.8.1
+jupyter==1.0.0
+matplotlib==3.5.3
+pandas==1.3.5
+pytest==7.4.4

@@ -1,0 +1,11 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ipynb_checkpoints/
+.airflow/
+outputs/
+logs/
+*.egg-info/
+.DS_Store
+*:Zone.Identifier
+.vscode/
