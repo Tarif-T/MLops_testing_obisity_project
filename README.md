@@ -56,6 +56,13 @@ exposed as an Airflow DAG:
 ```bash
 export AIRFLOW_HOME="$PWD/.airflow"
 export AIRFLOW__CORE__DAGS_FOLDER="$PWD/airflow/dags"
+# Keep the repository's custom task runner importable.
+export PYTHONPATH="$PWD${PYTHONPATH:+:$PYTHONPATH}"
+# TFX/TensorFlow starts native threads while Airflow parses this DAG. Airflow
+# 2.2's StandardTaskRunner forks after that import, which can deadlock Transform.
+# Use the included runner to execute every raw task in a fresh interpreter.
+export AIRFLOW__CORE__TASK_RUNNER=airflow_exec_task_runner.ExecTaskRunner
+export AIRFLOW__CORE__EXECUTE_TASKS_NEW_PYTHON_INTERPRETER=True
 airflow db init
 airflow users create --username admin --firstname COMP --lastname 315 \
   --role Admin --email admin@example.com --password admin
