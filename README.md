@@ -14,16 +14,48 @@ target is deliberately excluded from training because it was used to derive
 
 ```text
 airflow/dags/obesity_pipeline_dag.py  Airflow DAG
+components/signal_audit_component.py  Custom TFX component: semantic data gate
 modules/preprocessing.py              TensorFlow Transform feature engineering
+modules/signal_audit.py               Permutation/bootstrap/MI audit (no TF needed)
 modules/trainer.py                    Keras model, TensorBoard, SavedModel export
 notebooks/tfma_analysis.ipynb         TFMA slicing/fairness/two-run analysis
 pipeline.py                           Reusable create_pipeline function
 run_local.py                          LocalDagRunner entry point
+run_signal_audit.py                   Standalone signal audit against the CSV
 inspect_artifacts.py                  Prints split URIs, schema, stats, anomalies
 counterfactual_analysis.py            Reproducible What-If-style experiments/PDPs
 report/                               Submission-ready report and evidence checklist
 tests/                                Unit/configuration tests
 ```
+
+## Signal audit
+
+`signal_audit_gate` is a custom TFX component added to answer a question no
+stock component asks: does the dataset carry any learnable signal? ExampleValidator
+checks data against a schema inferred from that same data, so a self-consistent
+but meaningless table raises no anomaly; the Evaluator compares a candidate
+against fixed thresholds and the previous blessed model, never against chance.
+
+The component runs a label-permutation test, a bootstrap AUC confidence
+interval, mutual information against a shuffled-label noise floor, and a
+BMI coherence check, then publishes the verdict as an ML Metadata artifact.
+
+On the supplied dataset the verdict is **NO SIGNAL DETECTED** (permutation
+p = 0.3483; AUC 0.5068 with 95% CI [0.4798, 0.5310]; BMI alone scores AUC 0.4722
+against an obesity label). See `report/SIGNAL_AUDIT.md` for the full analysis.
+
+The statistical core has no TensorFlow dependency, so it can be reproduced
+without installing TFX:
+
+```bash
+python run_signal_audit.py            # ~9 minutes at 200 permutations
+python run_signal_audit.py --permutations 50   # faster, coarser p-value
+python -m unittest tests.test_signal_audit     # 13 tests, ~45 seconds
+```
+
+`fail_pipeline_on_no_signal` defaults to `0`, so a failed audit is recorded
+without turning the Airflow task red — the point of the demonstration is that
+every *other* component reports success. Set it to `1` for production use.
 
 ## Quick start
 

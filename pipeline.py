@@ -11,8 +11,27 @@ from tfx.proto import example_gen_pb2, pusher_pb2, trainer_pb2
 from tfx.types import Channel
 from tfx.types.standard_artifacts import Model, ModelBlessing
 
+from components.signal_audit_component import SignalAuditGate
+
 
 PIPELINE_NAME = "comp315_obesity_tfx_pipeline"
+
+# Configuration for the custom semantic-validation component. It runs on the
+# train split only: the eval split is checked implicitly, because a dataset with
+# no signal in training cannot produce a model that generalises to evaluation.
+# `fail_pipeline_on_no_signal` is 0 so a failed audit is recorded as an artifact
+# without turning the Airflow task red; see the component docstring.
+DEFAULT_SIGNAL_AUDIT_CONFIG = {
+    "label_key": "Obese",
+    "excluded_features": "NObeyesdad",
+    "split_name": "train",
+    "n_permutations": 200,
+    "n_bootstrap": 2000,
+    "alpha": 0.05,
+    "min_useful_auc": 0.55,
+    "seed": 315,
+    "fail_pipeline_on_no_signal": 0,
+}
 
 
 def _eval_config() -> tfma.EvalConfig:
@@ -81,6 +100,7 @@ def create_pipeline(
     metadata_path: str,
     trainer_custom_config: Optional[dict] = None,
     beam_pipeline_args: Optional[list] = None,
+    signal_audit_config: Optional[dict] = None,
 ) -> tfx.dsl.Pipeline:
     """Constructs all required components in dependency order."""
     # The supplied data directory also contains a README and a Windows
@@ -105,6 +125,18 @@ def create_pipeline(
         statistics=statistics_gen.outputs["statistics"],
         schema=schema_gen.outputs["schema"],
     )
+    # Semantic counterpart to ExampleValidator: that component checks the data
+    # against a schema, this one checks whether the data can support a model at
+    # all. It reads raw examples so the verdict describes the dataset rather
+    # than the feature engineering.
+    audit_config = dict(DEFAULT_SIGNAL_AUDIT_CONFIG)
+    audit_config.update(signal_audit_config or {})
+    signal_audit_gate = SignalAuditGate(
+        examples=example_gen.outputs["examples"],
+        schema=schema_gen.outputs["schema"],
+        **audit_config
+    ).with_id("signal_audit_gate")
+
     transform = tfx.components.Transform(
         examples=example_gen.outputs["examples"],
         schema=schema_gen.outputs["schema"],
@@ -150,6 +182,7 @@ def create_pipeline(
             statistics_gen,
             schema_gen,
             example_validator,
+            signal_audit_gate,
             transform,
             trainer,
             resolver,
@@ -165,7 +198,9 @@ def create_pipeline(
 
 
 def project_pipeline(
-    project_root: Optional[str] = None, dropout_rate: float = 0.20
+    project_root: Optional[str] = None,
+    dropout_rate: float = 0.20,
+    signal_audit_config: Optional[dict] = None,
 ) -> tfx.dsl.Pipeline:
     """Builds the pipeline using this repository's conventional directories."""
     root = os.path.abspath(project_root or os.path.dirname(__file__))
@@ -180,4 +215,5 @@ def project_pipeline(
         serving_model_dir=os.path.join(output_root, "serving_model"),
         metadata_path=os.path.join(output_root, "metadata.sqlite"),
         trainer_custom_config={"dropout_rate": dropout_rate},
+        signal_audit_config=signal_audit_config,
     )

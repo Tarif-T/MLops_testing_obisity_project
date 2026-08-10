@@ -17,6 +17,7 @@ class PipelineTest(unittest.TestCase):
                 "StatisticsGen",
                 "SchemaGen",
                 "ExampleValidator",
+                "signal_audit_gate",
                 "Transform",
                 "Trainer",
                 "latest_blessed_model_resolver",
@@ -25,6 +26,18 @@ class PipelineTest(unittest.TestCase):
             },
             ids,
         )
+
+    def test_signal_audit_gate_reads_raw_examples_and_does_not_block(self):
+        graph = pipeline.project_pipeline()
+        gate = next(c for c in graph.components if c.id == "signal_audit_gate")
+        # The audit must describe the dataset, so it consumes ExampleGen output
+        # rather than Transform output.
+        self.assertIn("examples", gate.inputs)
+        self.assertIn("schema", gate.inputs)
+        # A failed audit must not turn the DAG red in the classroom pipeline;
+        # the demonstration depends on every other component still passing.
+        self.assertEqual(0, gate.exec_properties["fail_pipeline_on_no_signal"])
+        self.assertEqual("NObeyesdad", gate.exec_properties["excluded_features"])
 
 
     def test_eval_config_has_overall_and_two_feature_slices(self):
