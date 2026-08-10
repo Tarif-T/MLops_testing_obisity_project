@@ -49,6 +49,17 @@ DEFAULT_ALPHA = 0.05
 # A model can be statistically distinguishable from random and still be useless.
 # This is the practical floor a candidate must clear to be worth deploying.
 DEFAULT_MIN_USEFUL_AUC = 0.55
+# scikit-learn already parallelises internally, and the permutation loop refits
+# the estimator hundreds of times. Spawning a worker pool per iteration
+# oversubscribes the CPU on a laptop or a shared CI runner, so the default is
+# sequential and callers opt in to parallelism explicitly.
+DEFAULT_N_JOBS = 1
+
+# Tier boundaries for interpreting how well BMI alone separates the classes.
+# Obesity is clinically defined from BMI, so these thresholds describe how
+# closely a label tracks that definition.
+BMI_COHERENT_AUC = 0.9
+BMI_MODERATE_AUC = 0.7
 
 
 @dataclass
@@ -78,6 +89,9 @@ class AuditResult:
     mutual_information_null_p95: float = 0.0
     informative_features: List[str] = field(default_factory=list)
     domain_checks: Dict[str, float] = field(default_factory=dict)
+    # One of "coherent", "moderate", "incoherent", or "" when no domain check ran.
+    bmi_coherence_tier: str = ""
+    n_jobs: int = DEFAULT_N_JOBS
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -130,6 +144,7 @@ class AuditResult:
             lines.append("|---|---:|")
             for key in sorted(self.domain_checks):
                 lines.append("| {} | {:.4f} |".format(key, self.domain_checks[key]))
+            lines.append("| bmi_coherence_tier | {} |".format(self.bmi_coherence_tier))
             lines.append("")
         lines.append("## Findings")
         lines.append("")
@@ -196,6 +211,31 @@ def encode_features(
     return np.column_stack(columns), discrete_mask
 
 
+def decode_bytes_column(values: np.ndarray) -> np.ndarray:
+    """Decodes a parsed tf.Example column to text without a Python-level loop.
+
+    `tf.io.parse_example` returns string features as numpy arrays of `bytes`.
+    Decoding those one element at a time is the obvious approach and is what
+    this replaced; `np.char.decode` does the same work in one vectorised call.
+
+    Non-byte columns are returned untouched, so numeric features skip the
+    conversion entirely. Note that `values.astype(str)` is *not* a valid
+    shortcut here: on an object array of bytes it produces the literal text
+    ``b'Male'`` rather than ``Male``.
+
+    This lives in the TensorFlow-free module so it can be unit tested without a
+    TFX install; `components/signal_audit_component.py` is its only caller.
+    """
+    if values.dtype.kind == "S":
+        return np.char.decode(values, "utf-8")
+    if values.dtype == object:
+        # Object arrays hold bytes when they come from a tf.string tensor, but
+        # may already hold str if a caller passes plain Python data.
+        if values.size and isinstance(values.flat[0], bytes):
+            return np.char.decode(values.astype("S"), "utf-8")
+    return values
+
+
 def majority_baseline_accuracy(y: np.ndarray) -> float:
     """Accuracy of always predicting the most frequent class."""
     positive_rate = float(np.mean(y))
@@ -237,6 +277,7 @@ def permutation_test(
     n_permutations: int = DEFAULT_PERMUTATIONS,
     n_splits: int = 5,
     seed: int = DEFAULT_SEED,
+    n_jobs: int = DEFAULT_N_JOBS,
 ) -> "tuple[float, np.ndarray, float]":
     """Tests the null hypothesis that features and label are independent.
 
@@ -245,13 +286,26 @@ def permutation_test(
     permuted labels, which destroys any feature-label relationship while leaving
     the marginal distributions and class balance untouched.
 
+    `n_jobs` is passed to every `cross_val_score` call, including the observed
+    one, so the observed statistic and the null distribution are computed under
+    identical conditions. It affects scheduling only, never the arithmetic: the
+    folds are fixed by `seed` and the permutations are drawn from a single
+    seeded generator in a fixed order, so the result is identical for any
+    `n_jobs`. The default is sequential because this loop refits the estimator
+    `n_permutations * n_splits` times and scikit-learn's own backend already
+    uses multiple threads; a worker pool per iteration oversubscribes the CPU.
+
     Returns:
       Observed AUC, the null AUC distribution, and the one-sided p-value.
     """
     estimator = estimator or _default_estimator(seed)
     cv = StratifiedKFold(n_splits=n_splits, shuffle=True, random_state=seed)
     observed = float(
-        np.mean(cross_val_score(clone(estimator), X, y, cv=cv, scoring="roc_auc"))
+        np.mean(
+            cross_val_score(
+                clone(estimator), X, y, cv=cv, scoring="roc_auc", n_jobs=n_jobs
+            )
+        )
     )
 
     rng = np.random.default_rng(seed)
@@ -260,7 +314,7 @@ def permutation_test(
         permuted = rng.permutation(y)
         null[i] = np.mean(
             cross_val_score(
-                clone(estimator), X, permuted, cv=cv, scoring="roc_auc", n_jobs=-1
+                clone(estimator), X, permuted, cv=cv, scoring="roc_auc", n_jobs=n_jobs
             )
         )
     # The +1 correction keeps the p-value strictly positive: an observed value
@@ -329,6 +383,57 @@ def bmi_coherence(
     }
 
 
+def describe_bmi_coherence(bmi_auc: float) -> "tuple[str, str]":
+    """Interprets a measured BMI AUC, without presuming the conclusion.
+
+    An earlier version of this function stated that the label "was not derived
+    from the body measurements" regardless of the value it was given, which is
+    only true at the low end. The interpretation now follows the measurement:
+
+    * >= 0.9  the label tracks BMI closely, as a faithful obesity label should;
+    * >= 0.7  BMI is clearly predictive but does not fully determine the label;
+    * <  0.7  weaker than a BMI-derived label would produce, which is a
+              data-coherence concern rather than a statement about noise.
+
+    Returns:
+      A ``(tier, explanation)`` pair. The tier is one of ``coherent``,
+      ``moderate``, or ``incoherent`` and is stable enough to assert on.
+    """
+    if bmi_auc >= BMI_COHERENT_AUC:
+        return (
+            "coherent",
+            "BMI alone scores AUC {:.4f} against the label. Obesity is clinically "
+            "defined from BMI, and a relationship this strong is what a faithful "
+            "obesity label looks like: the label is coherent with the body "
+            "measurements recorded in the same row.".format(bmi_auc),
+        )
+    if bmi_auc >= BMI_MODERATE_AUC:
+        return (
+            "moderate",
+            "BMI alone scores AUC {:.4f} against the label. BMI is clearly "
+            "predictive, but it does not fully determine the label, so additional "
+            "factors, label noise, or thresholds differing from the standard BMI "
+            "cut-offs also influence how the label was assigned.".format(bmi_auc),
+        )
+
+    explanation = (
+        "BMI alone scores AUC {:.4f} against the label. Obesity is clinically "
+        "defined from BMI, so a faithful obesity label would normally show a much "
+        "stronger relationship than this; the weak association is a semantic "
+        "data-coherence concern about how the label was generated.".format(bmi_auc)
+    )
+    if bmi_auc < 0.5:
+        # Worth separating: an inverted relationship is stronger evidence of
+        # incoherence than a merely weak one, and it cannot be explained by a
+        # noisy-but-real BMI effect.
+        explanation += (
+            " The association is in fact inverted (AUC below 0.5): rows with higher "
+            "BMI are less likely to carry the positive label, which cannot be "
+            "explained by a weak but genuine BMI effect."
+        )
+    return ("incoherent", explanation)
+
+
 def audit(
     frame: pd.DataFrame,
     label_key: str,
@@ -340,12 +445,16 @@ def audit(
     min_useful_auc: float = DEFAULT_MIN_USEFUL_AUC,
     seed: int = DEFAULT_SEED,
     run_domain_checks: bool = True,
+    n_jobs: int = DEFAULT_N_JOBS,
 ) -> AuditResult:
     """Runs every check and returns a single pass/fail decision.
 
     The gate passes only when the dataset shows a feature-label relationship
     that is both statistically detectable and practically large enough to be
     worth deploying.
+
+    `n_jobs` controls scikit-learn parallelism only and does not affect the
+    verdict; see `permutation_test` for why it defaults to sequential.
     """
     y = frame[label_key].to_numpy(dtype=int)
     if np.unique(y).size < 2:
@@ -355,7 +464,7 @@ def audit(
     estimator = estimator or _default_estimator(seed)
     cv = StratifiedKFold(n_splits=5, shuffle=True, random_state=seed)
     out_of_fold = cross_val_predict(
-        clone(estimator), X, y, cv=cv, method="predict_proba"
+        clone(estimator), X, y, cv=cv, method="predict_proba", n_jobs=n_jobs
     )[:, 1]
     observed_accuracy = float(np.mean((out_of_fold >= 0.5).astype(int) == y))
     baseline_accuracy = majority_baseline_accuracy(y)
@@ -366,6 +475,7 @@ def audit(
         estimator=estimator,
         n_permutations=n_permutations,
         seed=seed,
+        n_jobs=n_jobs,
     )
     ci_low, ci_high = bootstrap_auc_interval(
         y, out_of_fold, n_bootstrap=n_bootstrap, alpha=alpha, seed=seed
@@ -453,14 +563,10 @@ def audit(
             "per-feature association is within what this estimator produces from "
             "shuffled labels.".format(mi_floor)
         )
+    bmi_tier = ""
     if domain:
-        reasons.append(
-            "BMI alone scores AUC {:.4f} against the label. Obesity is defined from "
-            "BMI, so a faithful dataset would score near 1.0; this value indicates the "
-            "label was not derived from the body measurements in the same row.".format(
-                domain["bmi_auc"]
-            )
-        )
+        bmi_tier, bmi_explanation = describe_bmi_coherence(domain["bmi_auc"])
+        reasons.append(bmi_explanation)
 
     return AuditResult(
         n_examples=int(len(frame)),
@@ -486,4 +592,6 @@ def audit(
         mutual_information_null_p95=mi_floor,
         informative_features=informative,
         domain_checks=domain,
+        bmi_coherence_tier=bmi_tier,
+        n_jobs=n_jobs,
     )

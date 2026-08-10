@@ -31,12 +31,12 @@ so that a broken upstream feed cannot reach the Trainer.
 """
 
 import collections
-import json
 import os
 
 import numpy as np
 import pandas as pd
 import tensorflow as tf
+from absl import logging
 from tensorflow_transform.tf_metadata import schema_utils
 from tfx import v1 as tfx
 from tfx.types import artifact as tfx_artifact
@@ -52,23 +52,21 @@ class SignalAuditReport(tfx_artifact.Artifact):
     TYPE_NAME = "SignalAuditReport"
 
 
-def _decode(value):
-    """Converts a parsed tf.Example scalar into a plain Python value."""
-    if isinstance(value, bytes):
-        return value.decode("utf-8")
-    return value
-
-
 def _split_to_dataframe(split_uri: str, feature_spec: dict) -> pd.DataFrame:
     """Materialises one ExampleGen split as a pandas DataFrame.
 
-    The datasets in this course are small enough to hold in memory; a
-    production version would sample or push the computation into Beam.
+    Each batch contributes one numpy array per feature and the arrays are
+    concatenated once at the end, so no per-value Python loop runs: byte
+    decoding is vectorised in `signal_audit.decode_bytes_column`.
+
+    The datasets in this course are small enough to hold in memory. That is the
+    real scaling limit here, not the decoding: a production version would sample
+    or push the whole computation into Beam rather than materialising a frame.
     """
     files = tf.io.gfile.glob(os.path.join(split_uri, "*"))
     if not files:
         raise FileNotFoundError("No TFRecord files under {}".format(split_uri))
-    columns = collections.defaultdict(list)
+    chunks = collections.defaultdict(list)
     dataset = tf.data.TFRecordDataset(files, compression_type="GZIP").batch(1024)
     for batch in dataset:
         parsed = tf.io.parse_example(batch, feature_spec)
@@ -76,12 +74,17 @@ def _split_to_dataframe(split_uri: str, feature_spec: dict) -> pd.DataFrame:
             if isinstance(tensor, tf.sparse.SparseTensor):
                 # A VarLenFeature yields one row per example; every feature in
                 # this dataset is single-valued, so densifying is lossless.
-                tensor = tf.sparse.to_dense(tensor, default_value=b"" if tensor.dtype == tf.string else 0)
+                tensor = tf.sparse.to_dense(
+                    tensor,
+                    default_value=b"" if tensor.dtype == tf.string else 0,
+                )
             values = tensor.numpy()
             if values.ndim > 1:
                 values = values[:, 0]
-            columns[key].extend(_decode(value) for value in values)
-    return pd.DataFrame(columns)
+            chunks[key].append(signal_audit.decode_bytes_column(values))
+    return pd.DataFrame(
+        {key: np.concatenate(parts) for key, parts in chunks.items()}
+    )
 
 
 @tfx.dsl.components.component
@@ -97,6 +100,7 @@ def SignalAuditGate(
     alpha: tfx.dsl.components.Parameter[float],
     min_useful_auc: tfx.dsl.components.Parameter[float],
     seed: tfx.dsl.components.Parameter[int],
+    n_jobs: tfx.dsl.components.Parameter[int],
     fail_pipeline_on_no_signal: tfx.dsl.components.Parameter[int],
 ) -> tfx.dsl.components.OutputDict(
     passed=int, permutation_p_value=float, observed_auc=float, verdict=str
@@ -116,6 +120,9 @@ def SignalAuditGate(
       alpha: Significance level for both the permutation test and the interval.
       min_useful_auc: Practical AUC floor a dataset must clear to pass.
       seed: Random seed, so the verdict is reproducible across runs.
+      n_jobs: scikit-learn parallelism for the permutation loop. Defaults to 1
+        because Airflow may already be running several tasks concurrently;
+        it changes scheduling only, never the verdict.
       fail_pipeline_on_no_signal: Non-zero raises on failure, turning the task
         red. Zero records the failure without blocking downstream components.
     """
@@ -144,6 +151,7 @@ def SignalAuditGate(
         alpha=alpha,
         min_useful_auc=min_useful_auc,
         seed=seed,
+        n_jobs=n_jobs,
     )
 
     tf.io.gfile.makedirs(report.uri)
@@ -164,7 +172,38 @@ def SignalAuditGate(
         "accuracy_lift_over_majority", result.accuracy_lift_over_majority
     )
 
-    print(result.to_markdown())
+    # Log a compact summary rather than the full Markdown report: this lands in
+    # the Airflow task log, which is read in a browser and is not the right
+    # place for a multi-page document. The complete report is in the artifact.
+    logging.info(
+        "Signal audit [%s] split=%s verdict=%s | AUC=%.4f (95%% CI %.4f-%.4f) "
+        "permutation p=%.4f over %d permutations | accuracy=%.4f vs majority "
+        "baseline %.4f (lift %+.4f) | informative features %d/%d",
+        report.uri,
+        split_name,
+        verdict,
+        result.observed_auc,
+        result.auc_ci_low,
+        result.auc_ci_high,
+        result.permutation_p_value,
+        result.n_permutations,
+        result.observed_accuracy,
+        result.majority_baseline_accuracy,
+        result.accuracy_lift_over_majority,
+        len(result.informative_features),
+        result.n_features,
+    )
+    if result.bmi_coherence_tier:
+        logging.info(
+            "Signal audit domain check: BMI coherence tier=%s (BMI AUC %.4f)",
+            result.bmi_coherence_tier,
+            result.domain_checks.get("bmi_auc", float("nan")),
+        )
+    if not result.passed:
+        # The individual findings are short lines and are the actionable part of
+        # a failure, so they are worth logging even though the report is not.
+        for reason in result.reasons:
+            logging.warning("Signal audit finding: %s", reason)
 
     if fail_pipeline_on_no_signal and not result.passed:
         raise ValueError(

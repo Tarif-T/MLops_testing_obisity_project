@@ -51,6 +51,15 @@ def main() -> int:
     )
     parser.add_argument("--seed", type=int, default=signal_audit.DEFAULT_SEED)
     parser.add_argument(
+        "--n-jobs",
+        type=int,
+        default=signal_audit.DEFAULT_N_JOBS,
+        help=(
+            "scikit-learn parallelism. Sequential by default to avoid CPU "
+            "oversubscription; -1 uses all cores. Does not change the result."
+        ),
+    )
+    parser.add_argument(
         "--strict",
         action="store_true",
         help="Exit non-zero when the gate fails, for use in CI.",
@@ -84,6 +93,7 @@ def main() -> int:
         alpha=args.alpha,
         min_useful_auc=args.min_useful_auc,
         seed=args.seed,
+        n_jobs=args.n_jobs,
     )
 
     os.makedirs(args.output_dir, exist_ok=True)

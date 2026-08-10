@@ -48,10 +48,20 @@ The statistical core has no TensorFlow dependency, so it can be reproduced
 without installing TFX:
 
 ```bash
-python run_signal_audit.py            # ~9 minutes at 200 permutations
+python run_signal_audit.py                     # ~18 min at 200 permutations
 python run_signal_audit.py --permutations 50   # faster, coarser p-value
-python -m unittest tests.test_signal_audit     # 13 tests, ~45 seconds
+python run_signal_audit.py --n-jobs -1         # ~9 min, identical numbers
+python -m unittest tests.test_signal_audit     # 30 tests, 3-8 min by machine load
 ```
+
+`--n-jobs` defaults to `1`. The permutation loop refits the estimator
+`n_permutations * n_splits` times and scikit-learn's backend is already
+threaded, so a worker pool per permutation oversubscribes the CPU on a laptop,
+a shared CI runner, or an Airflow worker running other tasks. It is a
+scheduling choice only: the folds are seeded and the permutations are drawn
+from a single seeded generator in a fixed order, so every statistic is
+identical for any `n_jobs` value (verified to 16 significant figures, and
+asserted in `tests/test_signal_audit.py`).
 
 `fail_pipeline_on_no_signal` defaults to `0`, so a failed audit is recorded
 without turning the Airflow task red — the point of the demonstration is that

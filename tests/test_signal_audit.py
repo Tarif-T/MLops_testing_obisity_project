@@ -18,6 +18,11 @@ from modules import signal_audit
 
 # Kept small so the suite stays fast; the permutation test dominates runtime.
 FAST = dict(n_permutations=30, n_bootstrap=200)
+# For tests that only check plumbing (which value was recorded, are two runs
+# equal) rather than a statistical conclusion. Fewer permutations matter here
+# because a worker pool is re-created per permutation when n_jobs != 1, which is
+# expensive on Windows.
+TINY = dict(n_permutations=5, n_bootstrap=50)
 
 
 def _noise_frame(n=400, seed=0):
@@ -147,6 +152,140 @@ class GateTest(unittest.TestCase):
         self.assertEqual(payload["label_key"], "Obese")
         self.assertIn("passed", payload)
         self.assertIn("NO SIGNAL DETECTED", result.to_markdown())
+
+
+class BmiCoherenceExplanationTest(unittest.TestCase):
+    """The explanation must follow the measurement, not presume a conclusion."""
+
+    def test_high_bmi_auc_is_reported_as_coherent(self):
+        tier, text = signal_audit.describe_bmi_coherence(0.97)
+        self.assertEqual("coherent", tier)
+        self.assertIn("coherent with the body", text)
+        # A strong result must not be described as a problem.
+        self.assertNotIn("concern", text)
+        self.assertNotIn("inverted", text)
+
+    def test_boundary_value_is_coherent(self):
+        self.assertEqual("coherent", signal_audit.describe_bmi_coherence(0.9)[0])
+
+    def test_moderate_bmi_auc_mentions_other_factors(self):
+        tier, text = signal_audit.describe_bmi_coherence(0.78)
+        self.assertEqual("moderate", tier)
+        self.assertIn("clearly", text)
+        self.assertIn("does not fully determine", text)
+        self.assertNotIn("concern", text)
+
+    def test_moderate_boundary_value(self):
+        self.assertEqual("moderate", signal_audit.describe_bmi_coherence(0.7)[0])
+        self.assertEqual("incoherent", signal_audit.describe_bmi_coherence(0.699)[0])
+
+    def test_weak_bmi_auc_raises_a_coherence_concern(self):
+        tier, text = signal_audit.describe_bmi_coherence(0.62)
+        self.assertEqual("incoherent", tier)
+        self.assertIn("data-coherence concern", text)
+        # 0.62 is weak but not inverted, and must not be described as such.
+        self.assertNotIn("inverted", text)
+
+    def test_inverted_bmi_auc_is_called_out_separately(self):
+        tier, text = signal_audit.describe_bmi_coherence(0.4722)
+        self.assertEqual("incoherent", tier)
+        self.assertIn("data-coherence concern", text)
+        self.assertIn("inverted", text)
+
+    def test_every_tier_reports_the_measured_value(self):
+        for value in (0.97, 0.78, 0.62, 0.4722):
+            self.assertIn(
+                "{:.4f}".format(value), signal_audit.describe_bmi_coherence(value)[1]
+            )
+
+    def test_audit_records_the_tier_and_uses_the_matching_wording(self):
+        result = signal_audit.audit(
+            _noise_frame(), label_key="Obese", feature_keys=FEATURES, **TINY
+        )
+        self.assertIn(
+            result.bmi_coherence_tier, {"coherent", "moderate", "incoherent"}
+        )
+        expected = signal_audit.describe_bmi_coherence(
+            result.domain_checks["bmi_auc"]
+        )[1]
+        self.assertIn(expected, result.reasons)
+
+
+class ParallelismTest(unittest.TestCase):
+    def test_default_is_sequential(self):
+        self.assertEqual(1, signal_audit.DEFAULT_N_JOBS)
+
+    def test_n_jobs_does_not_change_the_statistics(self):
+        """Parallelism is a scheduling choice, so results must be identical."""
+        sequential = signal_audit.audit(
+            _signal_frame(),
+            label_key="Obese",
+            feature_keys=FEATURES,
+            n_jobs=1,
+            **TINY
+        )
+        parallel = signal_audit.audit(
+            _signal_frame(),
+            label_key="Obese",
+            feature_keys=FEATURES,
+            n_jobs=2,
+            **TINY
+        )
+        self.assertAlmostEqual(
+            sequential.observed_auc, parallel.observed_auc, places=12
+        )
+        self.assertAlmostEqual(
+            sequential.permutation_p_value, parallel.permutation_p_value, places=12
+        )
+        self.assertAlmostEqual(
+            sequential.permutation_null_mean_auc,
+            parallel.permutation_null_mean_auc,
+            places=12,
+        )
+        self.assertEqual(sequential.passed, parallel.passed)
+
+    def test_n_jobs_is_recorded_in_the_result(self):
+        result = signal_audit.audit(
+            _noise_frame(), label_key="Obese", feature_keys=FEATURES, n_jobs=1, **TINY
+        )
+        self.assertEqual(1, result.n_jobs)
+
+
+class DecodeColumnTest(unittest.TestCase):
+    """Vectorised replacement for the per-value decode loop in the component."""
+
+    def test_bytes_dtype_is_decoded(self):
+        values = np.array([b"Male", b"Female"], dtype="S6")
+        decoded = signal_audit.decode_bytes_column(values)
+        self.assertEqual(["Male", "Female"], list(decoded))
+
+    def test_object_array_of_bytes_is_decoded(self):
+        # This is what tf.io.parse_example actually returns for tf.string.
+        values = np.array([b"Walking", b"Bike"], dtype=object)
+        decoded = signal_audit.decode_bytes_column(values)
+        self.assertEqual(["Walking", "Bike"], list(decoded))
+
+    def test_non_ascii_survives_the_round_trip(self):
+        values = np.array(["Bogotá".encode("utf-8")], dtype=object)
+        self.assertEqual(["Bogotá"], list(signal_audit.decode_bytes_column(values)))
+
+    def test_numeric_columns_pass_through_untouched(self):
+        values = np.array([1.0, 2.5, 3.0])
+        decoded = signal_audit.decode_bytes_column(values)
+        self.assertIs(values, decoded)
+
+    def test_empty_object_array_is_safe(self):
+        values = np.array([], dtype=object)
+        self.assertEqual(0, len(signal_audit.decode_bytes_column(values)))
+
+    def test_decoded_output_is_usable_by_the_audit(self):
+        # The decoded column must behave like any other categorical feature.
+        frame = _noise_frame(n=200)
+        frame["Gender"] = signal_audit.decode_bytes_column(
+            np.array([value.encode("utf-8") for value in frame["Gender"]], dtype=object)
+        )
+        _, discrete = signal_audit.encode_features(frame, FEATURES)
+        self.assertTrue(discrete[FEATURES.index("Gender")])
 
 
 class DomainCheckTest(unittest.TestCase):

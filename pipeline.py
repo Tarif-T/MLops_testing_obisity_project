@@ -30,6 +30,9 @@ DEFAULT_SIGNAL_AUDIT_CONFIG = {
     "alpha": 0.05,
     "min_useful_auc": 0.55,
     "seed": 315,
+    # Sequential by default: Airflow may already be running other tasks, and a
+    # scikit-learn worker pool per permutation would oversubscribe the CPU.
+    "n_jobs": 1,
     "fail_pipeline_on_no_signal": 0,
 }
 

@@ -2,7 +2,8 @@
 
 **Author:** Aboud Abdalla (301488460)
 **Component:** `signal_audit_gate` (`components/signal_audit_component.py`)
-**Reproduce:** `python run_signal_audit.py` (no TensorFlow required, ~9 minutes)
+**Reproduce:** `python run_signal_audit.py` (no TensorFlow required, ~18 minutes;
+add `--n-jobs -1` for ~9 minutes and identical numbers)
 
 ## 1. The problem this addresses
 
@@ -27,7 +28,7 @@ here, and is it larger than chance?**
 
 ## 2. Method
 
-Three independent tests, run on raw ExampleGen output so the verdict describes
+Four independent checks, run on raw ExampleGen output so the verdict describes
 the dataset rather than our feature engineering.
 
 **Permutation test (primary).** The observed statistic is 5-fold cross-validated
@@ -73,10 +74,17 @@ Run on all 2,111 rows, 16 features, `NObeyesdad` excluded as leakage, seed 315.
 
 | Check | Value | Expected on a faithful dataset |
 |---|---:|---|
-| BMI alone, AUC vs. label | 0.4722 | ≈ 1.0 |
+| BMI alone, AUC vs. label | 0.4722 | ≥ 0.9 (the "coherent" tier) |
 | WHO threshold (BMI ≥ 30) accuracy | 0.4619 | ≈ 1.0 |
 | Mean BMI, obese rows | 36.08 | Should far exceed the negative class |
 | Mean BMI, non-obese rows | 37.53 | **Higher than the obese class** |
+| Coherence tier | `incoherent` | `coherent` |
+
+The audit grades BMI coherence on the measured AUC rather than assuming a
+verdict: ≥ 0.9 is `coherent`, ≥ 0.7 is `moderate` (predictive but not
+determinative), and below 0.7 is `incoherent`. Values below 0.5 are reported
+separately as an *inverted* relationship, which is what this dataset shows and
+which cannot be explained by a weak-but-genuine BMI effect.
 
 ## 4. Interpretation
 
@@ -128,7 +136,18 @@ so a downstream approval step can query the decision without opening the payload
 
 **The statistical core has no TensorFlow dependency.** `modules/signal_audit.py`
 imports only numpy/pandas/scikit-learn, so it is testable in CI and reproducible
-by a reviewer who has not installed TFX.
+by a reviewer who has not installed TFX. `scikit-learn` is pinned in
+`requirements.txt` because TFX does not pull it in transitively.
+
+**Parallelism is opt-in.** The permutation loop refits the estimator
+`n_permutations * n_splits` times, so requesting a worker pool per permutation
+oversubscribes an Airflow worker or a CI runner. `n_jobs` defaults to 1 and is
+configurable. It changes scheduling only: re-running the full audit sequentially
+reproduced every statistic above to 16 significant figures.
+
+**The component logs a one-line summary, not the report.** The full Markdown and
+JSON stay in the artifact; the Airflow task log gets the verdict and headline
+metrics, plus each finding at warning level when the gate fails.
 
 ## 6. Validation of the checker itself
 
@@ -147,7 +166,7 @@ against synthetic data with known answers:
   confirming the 0.4722 measured on real data is a property of the data and not
   a bug in the check.
 
-13 tests, all passing.
+30 tests, all passing.
 
 ## 7. Production recommendations
 
