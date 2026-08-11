@@ -22,7 +22,7 @@ run_local.py                          LocalDagRunner entry point
 inspect_artifacts.py                  Prints split URIs, schema, stats, anomalies
 counterfactual_analysis.py            Reproducible What-If-style experiments/PDPs
 report/                               Submission-ready report and evidence checklist
-tests/                                Unit/configuration tests
+tests/                                Unit/configuration tests.
 ```
 
 ## Quick start
