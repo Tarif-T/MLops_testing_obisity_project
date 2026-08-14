@@ -1,13 +1,27 @@
 """Fast checks for the pipeline graph and leakage controls."""
 
 import unittest
+from unittest import mock
 import tensorflow as tf
 
 import pipeline
+from airflow_exec_task_runner import ExecTaskRunner
+from airflow.task.task_runner.standard_task_runner import StandardTaskRunner
 from modules import preprocessing, trainer
 
 
 class PipelineTest(unittest.TestCase):
+    def test_airflow_runner_forces_fresh_interpreter(self):
+        self.assertTrue(issubclass(ExecTaskRunner, StandardTaskRunner))
+        runner = object.__new__(ExecTaskRunner)
+        process = object()
+        runner._start_by_exec = mock.Mock(return_value=process)
+
+        runner.start()
+
+        runner._start_by_exec.assert_called_once_with()
+        self.assertIs(runner.process, process)
+
     def test_all_required_components_are_present(self):
         graph = pipeline.project_pipeline()
         ids = {component.id for component in graph.components}

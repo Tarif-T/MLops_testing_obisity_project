@@ -1,284 +1,306 @@
-# COMP315 AI Software Test & MLOps — Term Project
+# Production-Oriented Obesity Classification with TFX and Airflow
 
-**Project:** Automated obesity classification with TFX and Apache Airflow  
-**Section:** [SECTION NUMBER]  
-**Team:** [TEAM NUMBER]  
-**Members:** [NAMES AND STUDENT NUMBERS]  
-**Date:** [SUBMISSION DATE]
+COMP315 Term Project Final Report
 
-## Table of contents
+- Section: [TEAM TO COMPLETE]
+- Team: [TEAM TO COMPLETE]
+- Members and student numbers: [TEAM TO COMPLETE]
+- Submission date: [TEAM TO COMPLETE]
+- Repository branch: `agent/fix-airflow-tfx-deadlock`
 
-1. Rationale and scope
-2. Dataset and assumptions
-3. Design
-4. Data validation results
-5. Model training and TensorBoard
-6. TFMA performance and fairness
-7. What-If analysis
-8. Reflection and production recommendations
-9. Conclusion
-10. References
-11. Appendices
+## Table of Contents
 
-## 1. Rationale and scope
+Generated automatically in the DOCX and PDF versions.
 
-The goal is to predict the supplied binary `Obese` outcome from eating habits,
-physical characteristics, and lifestyle attributes. The main learning objective
-is not merely to fit a classifier: it is to implement a repeatable, inspectable,
-and deployment-gated ML workflow. TFX represents data, schema, validation,
-transformation, model, evaluation, blessing, and pushed model outputs as tracked
-artifacts. Apache Airflow schedules and monitors the components. TFMA evaluates
-both aggregate quality and performance across meaningful subgroups.
+## Executive Summary
 
-The prototype covers ingestion, validation, feature engineering, training,
-baseline resolution, sliced evaluation, fairness indicators, and conditional
-deployment. It does not diagnose obesity, recommend treatment, or establish
-causal relationships. Any real clinical use would require clinical validation,
-privacy and safety reviews, substantially stronger representativeness evidence,
-and continuous monitoring.
+This project implements a complete binary obesity-classification workflow with TensorFlow Extended (TFX), Apache Airflow, TensorFlow Transform, TensorFlow Model Analysis (TFMA), TensorBoard, ML Metadata (MLMD), and a filesystem Pusher. The pipeline ingests 2,111 observations, validates and transforms 18 schema fields, trains a mixed-input Keras neural network, evaluates overall and sliced performance, compares the candidate with the latest blessed baseline, and pushes only a blessed model.
 
-## 2. Dataset and assumptions
+The primary operational defect was not a Transform or ExampleValidator algorithm error. Airflow 2.2.5 forked a scheduler/task process after TFX DAG parsing had already initialized TensorFlow native threads. The Transform child could then wait indefinitely on a lock whose owning thread no longer existed. A custom ExecTaskRunner now starts each raw task command in a clean interpreter. The verified Airflow run debug_exec_runner_20260809T1608 completed all nine tasks successfully; Transform returned code 0 and ExampleValidator produced zero anomalies for both train and eval splits.
 
-The supplied CSV contains 2,111 examples. The binary class distribution is
-1,204 not-obese records (57.0%) and 907 obese records (43.0%), so extreme class
-imbalance is not present. There are eight numeric features (`Age`, `Height`,
-`Weight`, `FCVC`, `NCP`, `CH2O`, `FAF`, and `TUE`) and eight categorical
-features (`Gender`, family history, `FAVC`, `SMOKE`, `CAEC`, `SCC`, `CALC`, and
-`MTRANS`). The source README reports no missing values, observations from
-Mexico, Peru, and Colombia, and a mixture of 23% real and 77% synthetically
-generated records.
+The model is a valid course prototype, not a production-ready clinical classifier. Candidate accuracy is 0.5753 and AUC is 0.4892 on 730 evaluation examples. Training AUC rises while validation AUC stays around 0.49, showing weak generalization. Gender and family-history slices expose material differences hidden by the overall score, while threshold analysis shows that operational behavior changes sharply between 0.4 and 0.6. These results motivate better features, stronger baselines, repeated validation, calibrated thresholds, and monitoring before deployment.
 
-The CSV also contains `NObeyesdad`, the original seven-class weight-status
-target. The binary `Obese` label was directly derived from this value. We assume
-`NObeyesdad` would not be available independently at prediction time and exclude
-it as target leakage. We retain `Weight` and `Height` because they are legitimate
-measured inputs, while recognizing that they make the task close to learning a
-BMI boundary and may dominate lifestyle signals.
+## 1. Deliverables Audit
 
-Other assumptions are that the supplied row order is suitable for ExampleGen's
-deterministic 2:1 span split, category spelling remains consistent, and a 0.5
-decision threshold is acceptable for the classroom prototype. These assumptions
-must be revisited for a real deployment.
+The attached assignment was treated as the source of truth. The matrix distinguishes evidence completed from repository artifacts from items that cannot be truthfully invented without team input.
 
-## 3. Design
+| Requirement | Status | Evidence / remaining action |
+| --- | --- | --- |
+| Source code and requirements | Complete | Pipeline, modules, Airflow DAG, tests, requirements.txt |
+| Full all-green Airflow DAG | Complete | Embedded real UI screenshot from successful run |
+| Individual task success log | Complete | Embedded Transform log ending with return code 0 |
+| One-page ExampleValidator summary | Complete | Embedded summary; train/eval anomaly count = 0 |
+| TFMA overall, slices, fairness, two runs | Report evidence complete; notebook gap | Graphs are generated from evaluator and CSV artifacts. notebooks/tfma_analysis.ipynb still has no stored execution outputs. |
+| TensorBoard train/validation loss, accuracy, AUC | Complete | Real TensorBoard Scalars screenshots and interpretation |
+| Three counterfactuals + fairness threshold | Substantive analysis complete; UI gap | Three reproducible experiments and threshold graph embedded. They are generated evidence, not native What-If Tool UI screenshots. |
+| Feature distributions / PDPs | Complete | Four partial-dependence plots embedded |
+| Two-to-three-page reflection | Complete | Section 10 answers all five required questions |
+| Cover, TOC, rationale, research, design, conclusion, assumptions, references | Complete | Included in this report |
+| Meeting register | Blocked on team records | Template included; replace placeholders with actual meetings and assignments |
+| Presentation ≤ 8 slides | Partial | report/PRESENTATION_OUTLINE.md exists; final slide deck not found |
+| Peer evaluation, ZIP naming, final submission | Not verifiable | Complete outside the repository using the course submission instructions |
 
-The pipeline contains the following directed flow:
+Submission warning: do not label the generated counterfactual plots as native What-If Tool screenshots. If the instructor requires the exact widget UI, open the trained SavedModel in WIT, reproduce the same three changes, and replace the three figures. Likewise, execute and save the TFMA notebook before packaging the final ZIP.
+
+## 2. Rationale and Scope
+
+The goal is to demonstrate a production-shaped ML lifecycle rather than only train a notebook model. TFX supplies typed artifacts, lineage, component boundaries, caching, and promotion decisions. Airflow supplies scheduling and task-level observability. This separation makes data validation, transformation, training, evaluation, and deployment independently inspectable.
+
+The supplied CSV contains the original seven-class label NObeyesdad and the derived binary label Obese. NObeyesdad is deliberately excluded from training because using it would leak the answer. The model uses eight numeric predictors and eight categorical predictors. It predicts whether a record belongs to an obesity class under the assignment's binary definition; it must not be interpreted as a diagnosis or medical recommendation.
+
+- In scope: repeatable ingestion, validation, transformation, Keras training, TensorBoard logging, TFMA slices and fairness metrics, baseline comparison, blessing, pushing, counterfactual analysis, and Airflow orchestration.
+- Out of scope: clinical validation, causal inference, external population generalization, protected-attribute policy approval, online serving infrastructure, and automated drift monitoring.
+- Primary success criterion: a fully traceable pipeline run plus honest analysis of model quality and limitations, not a high headline accuracy alone.
+
+## 3. System and Pipeline Design
+
+### 3.1 Component flow
 
 ```text
 CsvExampleGen → StatisticsGen → SchemaGen → ExampleValidator
-       │                               │
-       └──────────────→ Transform → Trainer ───────────┐
-                                                       ↓
-LatestBlessedModel Resolver ─────────────────────→ Evaluator → Pusher
+                           └→ Transform → Trainer → Evaluator → Pusher
+                                         Resolver ────────┘
+All artifacts and executions → MLMD SQLite
 ```
 
-`CsvExampleGen` reads the data directory, creates a default 2:1 training/eval
-split, and writes compressed TFRecords. `StatisticsGen` computes feature
-distributions and missingness. `SchemaGen` infers types, domains, and shapes.
-`ExampleValidator` compares each split to that schema. `Transform` applies the
-same learned transformations during training and serving: z-score scaling for
-numeric values and vocabulary lookup with an out-of-vocabulary bucket for
-categorical values.
+| Component | Responsibility | Key output |
+| --- | --- | --- |
+| CsvExampleGen | Reads only obesity_dataset_binary.csv and creates the default 2:1 train/eval split | TFRecord Examples |
+| StatisticsGen | Computes per-feature distributions and descriptive statistics | ExampleStatistics |
+| SchemaGen | Infers types, domains, presence, and shapes | Schema |
+| ExampleValidator | Compares each split with the schema | Anomalies |
+| Transform | Fits z-score and vocabulary transforms and applies them consistently | TransformGraph + transformed examples |
+| Trainer | Builds, fits, evaluates, logs, and exports Keras SavedModel | Model + TensorBoard logs |
+| Resolver | Finds the latest model carrying a blessing | Baseline Model and ModelBlessing |
+| Evaluator | Runs TFMA overall and sliced metrics; compares candidate and baseline | Evaluation + blessing |
+| Pusher | Copies only a blessed model to the serving directory | PushedModel |
 
-The Keras network embeds each categorical input, concatenates the embeddings
-with scaled numeric inputs, and uses dense layers of 64 and 32 units with 20%
-dropout. It optimizes binary cross entropy with Adam and logs loss, binary
-accuracy, and AUC to TensorBoard. Early stopping monitors validation AUC.
-The exported SavedModel accepts serialized raw `tf.Example` values and includes
-the Transform graph, which prevents training-serving skew.
+### 3.2 Code and function map
 
-TFMA evaluates the overall dataset and slices by `Gender` and
-`family_history_with_overweight`. Gender is a sensitive demographic feature;
-family history is an interesting risk-factor grouping. Metrics include example
-count, binary accuracy, AUC, precision, recall, a confusion matrix plot, and
-Fairness Indicators at threshold 0.5. Candidates must reach the prototype floors
-of 0.50 accuracy and 0.45 AUC. Later candidates must also improve both by at
-least 0.0001 over the latest blessed model. These deliberately low floors let
-the assignment demonstrate gated deployment on the supplied weak sample and do
-not imply production readiness. Pusher copies only a blessed candidate.
+| File / function | Explanation |
+| --- | --- |
+| pipeline.py::_eval_config | Defines overall, Gender, and family-history slices; accuracy/AUC/precision/recall/confusion matrix/fairness metrics; blessing thresholds. |
+| pipeline.py::create_pipeline | Plain reusable constructor for all TFX components, SQLite MLMD, caching, and Beam arguments. |
+| pipeline.py::project_pipeline | Resolves repository paths and injects dropout_rate into Trainer custom_config. |
+| modules/preprocessing.py::preprocessing_fn | Z-score scales numeric inputs, vocabulary-encodes categorical inputs with an OOV bucket, casts the label, and excludes the leakage column. |
+| modules/trainer.py::_input_fn | Creates batched prefetched datasets from transformed Examples using the TFX data accessor. |
+| modules/trainer.py::_build_keras_model | Combines numeric tensors with categorical embeddings, then Dense(64) → Dropout → Dense(32) → sigmoid. |
+| modules/trainer.py::_get_serve_tf_examples_fn | Builds a serving signature that accepts serialized raw tf.Example records and applies the saved transform graph. |
+| modules/trainer.py::run_fn | Sets a seed, reads custom configuration, trains with TensorBoard and EarlyStopping, and exports the SavedModel. |
+| airflow_exec_task_runner.py::ExecTaskRunner.start | Uses Airflow's subprocess/exec path instead of forking an initialized TensorFlow process. |
+| counterfactual_analysis.py | Loads the latest SavedModel, changes selected features, computes grouped rates over thresholds, and generates PDP data. |
 
-## 4. Data validation results
+### 3.3 Training controls
 
-Run `python inspect_artifacts.py` and paste the relevant console output and
-schema excerpt here.
+TrainArgs(num_steps=100) means each training epoch consumes exactly 100 dataset batches. EvalArgs(num_steps=25) means each validation pass consumes 25 batches. With batch size 32, one epoch processes up to 3,200 training examples with repetition managed by the input pipeline, and each validation pass evaluates up to 800 example occurrences. These values control steps, not the number of source rows or epochs. model.fit allows up to 10 epochs, while EarlyStopping can stop earlier when val_auc fails to improve for three epochs.
 
-**Artifact URIs:** ExampleGen wrote artifact 2 with 1,381 training and 730
-evaluation examples. StatisticsGen wrote artifact 4, SchemaGen artifact 5, and
-ExampleValidator artifact 6 under `outputs/obesity_pipeline/`. The complete
-absolute paths and feature summaries are saved in
-`outputs/artifact_inspection.txt`.
+Dropout(0.20) randomly zeros 20% of the 64-unit hidden representation during training and rescales the remaining activations. The intent is regularization: it prevents the network from depending on a small set of co-adapted hidden units. Twenty percent is a moderate starting point, not a proven optimum. The required second run uses 0.10 to make one controlled comparison. Results show that 0.20 slightly improved accuracy over 0.10 but did not solve the near-random validation AUC, so the core limitation is weak generalization rather than insufficient dropout alone.
 
-**Observed result:** Both train and eval splits were HEALTHY with no anomalies.
-All 18 columns were present with zero missing values. For example, training Age
-ranged from 14 to 61 (mean 37.35), Weight from 39.0 to 172.9 kg (mean 105.6),
-and the binary target mean was 0.4352. The eval target mean was 0.4192.
+## 4. Debugging Investigation and Fixes
 
-The expected schema contains 18 columns: 16 legitimate predictors, one original
-seven-class target, and one binary label. String domains should list the known
-categories, numeric columns should have the inferred numeric type and shape, and
-the binary label should have values 0 and 1. A no-anomaly result does not prove
-semantic correctness; it means the eval split conforms to a schema inferred
-from the training statistics. Leakage, incorrect labels, duplicate rows, and
-unrepresentative sampling can all pass schema validation.
+### 4.1 Why Transform appeared to hang
 
-**What validation caught or could catch:** Compared with visually scanning raw
-CSV rows, the automated stage checks every value across both splits for type,
-presence, domain, and distribution consistency. In future batches it would make
-new categories, missing required inputs, numeric/type changes, or strong skew
-visible before training. The important issue found during design—not by the
-automatic schema check—was target leakage through `NObeyesdad`; this shows why
-automated validation and domain review are complementary.
+Airflow 2.2.5 StandardTaskRunner uses os.fork on Linux. Importing the TFX DAG imports TensorFlow, which starts native threads before the task is forked. After a multithreaded process forks, only the calling thread survives in the child; mutexes held by vanished threads may remain locked. Transform performs Beam/TensorFlow Transform work and was the first component to exercise the affected native runtime heavily, so it waited indefinitely without producing a normal Python exception.
 
-## 5. Model training and TensorBoard
+The fix is deliberately small: ExecTaskRunner subclasses StandardTaskRunner and selects its existing _start_by_exec implementation. Each task therefore starts in a fresh interpreter. The Airflow environment sets AIRFLOW__CORE__TASK_RUNNER=airflow_exec_task_runner.ExecTaskRunner and keeps the repository on PYTHONPATH. This removes the unsafe inherited TensorFlow state without changing TFX business logic.
 
-Insert the TensorBoard Scalars screenshot here. In the controlled 0.20-dropout
-run, early stopping ended after epoch 4 and restored the epoch-1 weights.
+```text
+class ExecTaskRunner(StandardTaskRunner):
+    def start(self):
+        self.process = self._start_by_exec()
+```
 
-- Epoch-4 training loss was 0.6645; validation loss was 0.6932.
-- Epoch-4 training accuracy was 0.6028; validation accuracy was 0.5625.
-- Epoch-4 training AUC was 0.6204; validation AUC was 0.4904. The best
-  validation AUC was 0.4930 at epoch 1.
-- Fit diagnosis: training AUC rose while validation AUC remained near 0.50 and
-  validation loss increased. This is mild overfitting on data with very weak
-  usable signal, not evidence that a larger network is needed.
+### 4.2 Why ExampleValidator looked unsuccessful
 
-Overfitting would appear as continued training improvement while validation loss
-rises or validation AUC declines. Underfitting would appear as weak and similar
-training/validation performance. Early stopping limits unnecessary epochs but
-does not replace validation on genuinely independent data.
+ExampleValidator was not failing validation logic. It depends on StatisticsGen and SchemaGen, and its state was obscured while the run was affected by task-process behavior and scheduling. Once the executor issue was corrected, it completed normally. The latest anomaly artifacts contain zero anomaly_info entries for both train and eval. A zero-anomaly result is a successful health check, not missing output: the artifact still stores the baseline schema and split result.
 
-## 6. TFMA performance and fairness
+### 4.3 Additional issues prevented
 
-Execute `notebooks/tfma_analysis.ipynb`, capture each rendered view, and fill the
-table from the actual run.
+- CSV ingestion is restricted to obesity_dataset_binary.csv because the data directory also contains non-data files; broad globbing could cause parsing failures.
+- The original NObeyesdad target is excluded to prevent direct target leakage into the binary Obese prediction.
+- dropout_rate is passed through Trainer custom_config so TFX records it as an execution property and does not incorrectly reuse a cached model across comparison runs.
+- The serving signature accepts raw serialized tf.Example inputs and applies the Transform layer, avoiding training/serving preprocessing skew.
+- The project pins the legacy course stack (Python 3.7, TFX 1.12, TensorFlow 2.11, Airflow 2.2.5); running it under current Python without isolation is unsupported.
+
+### 4.4 Verification
+
+![Figure 1. Actual Airflow graph for debug_exec_runner_20260809T1608: all nine component tasks are green/successful.](evidence/airflow_all_green_dag.png)
+
+*Figure 1. Actual Airflow graph for debug_exec_runner_20260809T1608: all nine component tasks are green/successful.*
+
+![Figure 2. Actual Airflow Transform log ending with task exit return code 0.](evidence/airflow_transform_success_log.png)
+
+*Figure 2. Actual Airflow Transform log ending with task exit return code 0.*
+
+Run timing: CsvExampleGen 16:08:09–16:08:14 UTC; Resolver 16:08:20–16:08:25; StatisticsGen 16:08:31–16:08:36; SchemaGen 16:08:49–16:08:55; Transform 16:09:03–16:09:45; ExampleValidator 16:09:55–16:10:00; Trainer 16:10:14–16:10:33; Evaluator 16:10:42–16:11:18; Pusher 16:11:34–16:11:39.
+
+## 5. ExampleValidator Data-Health Summary
+
+![Figure 3. ExampleValidator summary generated from artifact 61.](evidence/example_validator_summary.png)
+
+*Figure 3. ExampleValidator summary generated from artifact 61.*
+
+Both splits conform to the inferred schema. No missing required features, incompatible types, unexpected categorical domains, shape violations, or train/eval schema differences were recorded. The schema defines 18 fields: eight numeric inputs, eight categorical inputs, the binary Obese label, and NObeyesdad. All features have minimum presence fraction 1.0 and a one-value shape. Categorical domains enumerate the values observed in the source data.
+
+Interpretation: this result confirms structural consistency, not semantic correctness or absence of bias. ExampleValidator cannot determine whether a recorded weight is medically plausible, whether labels were derived fairly, or whether the sample represents the deployment population unless explicit domain/range/skew constraints are added. A production schema should add numeric ranges, environment-specific skew checks, drift thresholds, and alert ownership.
+
+## 6. TensorBoard Training Diagnostics
+
+![Figure 4. Actual TensorBoard Scalars view for Trainer model_run/80: train and validation AUC and binary accuracy.](evidence/tensorboard_scalars_latest_run.png)
+
+*Figure 4. Actual TensorBoard Scalars view for Trainer model_run/80: train and validation AUC and binary accuracy.*
+
+![Figure 5. Actual TensorBoard Scalars view with the loss series expanded.](evidence/tensorboard_loss_latest_run.png)
+
+*Figure 5. Actual TensorBoard Scalars view with the loss series expanded.*
+
+Training AUC increases from roughly 0.52 to 0.59 while validation AUC remains around 0.49. Training accuracy also rises while validation accuracy stays around 0.56–0.57. This widening gap is mild overfitting to weak training patterns, combined with general underperformance: validation ranking is approximately random. The curves do not support the claim that more epochs alone will improve the model. EarlyStopping correctly monitors val_auc, but a larger/repeated validation design, simpler baselines, feature review, class-aware diagnostics, and hyperparameter search are higher-value next steps.
+
+## 7. TFMA Evaluation, Slicing, and Fairness
+
+### 7.1 Overall and slice metrics
+
+![Figure 6. TFMA candidate metrics for overall, Gender, and family-history slices from evaluation artifact 81.](evidence/tfma_slice_metrics.png)
+
+*Figure 6. TFMA candidate metrics for overall, Gender, and family-history slices from evaluation artifact 81.*
 
 | Slice | Count | Accuracy | AUC | Precision | Recall |
-|---|---:|---:|---:|---:|---:|
+| --- | --- | --- | --- | --- | --- |
 | Overall | 730 | 0.5753 | 0.4892 | 0.4474 | 0.0556 |
-| Gender=Female | 362 | 0.6077 | 0.4483 | 0.3529 | 0.0438 |
-| Gender=Male | 368 | 0.5435 | 0.5274 | 0.5238 | 0.0651 |
-| family history=no | 383 | 0.5953 | 0.5261 | 0.4444 | 0.0789 |
-| family history=yes | 347 | 0.5533 | 0.4516 | 0.4545 | 0.0325 |
+| Gender = Female | 362 | 0.6077 | 0.4483 | 0.3529 | 0.0438 |
+| Gender = Male | 368 | 0.5435 | 0.5274 | 0.5238 | 0.0651 |
+| Family history = no | 383 | 0.5953 | 0.5261 | 0.4444 | 0.0789 |
+| Family history = yes | 347 | 0.5533 | 0.4516 | 0.4545 | 0.0325 |
 
-**Interpretation:** The Female slice had the lowest AUC, 0.4483, which is 0.0409
-below the already weak overall AUC. The Male slice had the lowest accuracy,
-0.5435, which is 0.0318 below overall. Family-history=yes had recall of only
-0.0325. All recalls were extremely low because the fitted scores rarely crossed
-0.5; therefore, the apparently moderate accuracy mostly reflects predicting the
-majority negative class and is not adequate evidence of usefulness.
-Overall accuracy alone averages errors across groups and can hide differences in
-false positives, false negatives, or ranking quality. For a health-related
-classifier, false negatives and false positives have different consequences,
-so accuracy and AUC must be read alongside recall, precision, and the confusion
-matrix. A disparity is evidence for investigation, not proof that gender or
-family history causes the outcome.
+Overall accuracy alone is misleading. Female accuracy is higher than male accuracy, yet female AUC and recall are lower. This is consistent with a thresholded classifier benefiting from the negative-class distribution while ranking positive cases poorly. The family-history=yes slice has the lowest recall (0.0325), meaning the model misses nearly all positives in that clinically relevant group at threshold 0.5. Slice counts are reasonably balanced, so these gaps are not explained solely by a tiny subgroup.
 
-Potential causes of slice gaps include unequal real-data representation,
-different feature distributions, unmeasured variables, and artifacts introduced
-by synthetic oversampling. Responses include collecting consented,
-representative data for underrepresented and intersectional groups; auditing
-synthetic generation; checking label quality; calibrating thresholds with a
-clearly stated objective; and monitoring slice metrics after release.
+### 7.2 Candidate-versus-baseline and two-run comparison
 
-**Two-run comparison:** With the seed and every other setting fixed, dropout
-0.10 produced accuracy 0.5685 and AUC 0.4869. Dropout 0.20 produced accuracy
-0.5753 (+0.0068) and AUC 0.4892 (+0.0023). Female AUC moved only from 0.4477 to
-0.4483. Both candidates were rejected against the earlier blessed baseline,
-whose accuracy/AUC were 0.5521/0.4983: the candidates improved accuracy but
-degraded AUC. The Resolver/Evaluator/Pusher gate therefore behaved correctly,
-and neither hyperparameter result justifies deployment as an effective model.
+![Figure 7. Controlled model comparison using recorded evaluation results.](evidence/tfma_model_comparison.png)
 
-## 7. What-If analysis
+*Figure 7. Controlled model comparison using recorded evaluation results.*
 
-Run `python counterfactual_analysis.py`, use its near-threshold record in the
-What-If UI, and insert three counterfactual screenshots plus the Performance &
-Fairness threshold screenshot.
+Changing dropout from 0.10 to 0.20 raises accuracy from 0.5685 to 0.5753 and AUC from 0.4869 to 0.4892, but both AUC values remain below 0.50. Relative to the earlier blessed result, accuracy improves but AUC falls. This illustrates why promotion rules should require multiple metrics and confidence-aware thresholds. A model can increase accuracy by shifting threshold behavior while becoming no better—or worse—at ranking positives.
 
-1. **Weight change:** For the selected near-threshold case, increasing Weight by
-   20 kg to 155.5 changed predicted probability from 0.49998 to 0.47227.
-   Interpret whether the direction is plausible and note that this is a model
-   response, not proof that changing weight causes a particular clinical state.
-2. **Physical activity change:** Setting `FAF` to 3 left the displayed
-   probability unchanged at 0.49998 for this case.
-   State whether the model reacts strongly or weakly and what that suggests
-   about reliance on lifestyle variables relative to anthropometric variables.
-3. **Family-history change:** Flipping family history to `no` changed probability
-   from 0.49998 to 0.50205 and crossed the 0.5 class threshold. Explain
-   whether a non-actionable inherited attribute materially changes the decision
-   and whether that behavior is appropriate for the intended use.
+### 7.3 Fairness indicators
 
-**Threshold analysis:** On all 2,111 examples at threshold 0.5, the Female group
-had TPR 0.2023 and FPR 0.1137; the Male group had TPR 0.2264 and FPR 0.1407.
-At 0.4 the predicted-positive rates rose to 72.5% and 71.0%, while at 0.6 they
-fell below 1.5%. This shows strong threshold sensitivity around a compressed,
-poorly separated score distribution. Threshold selection trades false positives for
-false negatives; it should be based on a defined use case and costs, never chosen
-only to make one dashboard metric look equal.
+![Figure 8. Gender TPR/FPR response across thresholds; the red line marks 0.50.](evidence/fairness_threshold_analysis.png)
 
-**Partial dependence:** Screenshot `outputs/what_if/partial_dependence.html`.
-The largest fitted trend was counterintuitive: mean predicted probability fell
-from about 0.501 at the minimum Weight grid point to 0.383 at the maximum. FCVC,
-FAF, and TUE trended upward modestly. These patterns reinforce that the sample
-does not preserve a credible obesity relationship. Partial dependence averages predictions over combinations
-that may not all be realistic and should not be read causally.
+*Figure 8. Gender TPR/FPR response across thresholds; the red line marks 0.50.*
 
-## 8. Reflection and production recommendations
+At threshold 0.5, Female TPR is 0.2023 and FPR is 0.1137 in the full-dataset counterfactual analysis; Male TPR is 0.2264 and FPR is 0.1407. Male records therefore receive both slightly more true positives and more false positives. Threshold choice dominates behavior: at 0.4, positive-prediction rates are approximately 72.5% for Female and 71.0% for Male; at 0.6 they fall below 1.5% for both. A fairness decision cannot be reduced to selecting 0.5 by convention. It requires an explicit harm model, calibration review, subgroup uncertainty, and stakeholder-approved trade-offs.
 
-**What ExampleValidator added.** It turns assumptions about data contracts into
-repeatable checks and records results in MLMD. It can detect anomalies scattered
-across thousands of rows that manual inspection would miss. It did not detect
-the semantic leakage column, reinforcing the need for domain-informed review.
+## 8. Counterfactual and Partial-Dependence Analysis
 
-**What slicing added.** Aggregate performance answers how the model behaves on
-average. Slicing reveals whether that average masks a weaker group and whether a
-hyperparameter improvement is shared across groups. Fill in the concrete result
-from Section 6 rather than making a generic fairness claim.
+![Figure 9. Counterfactual 1: increasing Weight by 20 kg lowers the predicted probability from 0.5000 to 0.4723.](evidence/counterfactual_weight.png)
 
-**What What-If added.** Counterfactuals expose local sensitivity: which changes
-move an individual prediction and which barely matter. They can reveal unstable
-decisions near 0.5 and excessive reliance on weight/height. They do not represent
-real interventions unless the changed input is feasible and causal assumptions
-are justified.
+*Figure 9. Counterfactual 1: increasing Weight by 20 kg lowers the predicted probability from 0.5000 to 0.4723.*
 
-For production we would use time- or site-based train/validation/test splits;
-add schema environments for training versus serving; validate drift and skew;
-version data and code; tune and calibrate on an independent set; test the serving
-signature; add model cards and approval ownership; protect health-related data;
-monitor latency, input drift, calibration, and sliced outcomes; define rollback
-and retraining policies; and use canary deployment rather than direct promotion.
+Interpretation: the direction is counterintuitive for an obesity classifier. It indicates that the neural model learned correlations among standardized features and categorical context rather than a reliable monotonic weight relationship. This is a warning against treating an individual feature change as a causal intervention.
 
-The largest limitations are that 77% of records are reported as synthetic, the
-population covers only three countries, the split is not an external clinical
-validation cohort, and the target largely follows weight status. Gender is
-binary in this dataset, excluding other identities. Country and socioeconomic
-context are absent. The model therefore has limited external validity and must
-not be described as a medical diagnostic system.
+![Figure 10. Counterfactual 2: setting physical activity (FAF) to its maximum leaves the displayed prediction effectively unchanged.](evidence/counterfactual_activity.png)
 
-## 9. Conclusion
+*Figure 10. Counterfactual 2: setting physical activity (FAF) to its maximum leaves the displayed prediction effectively unchanged.*
 
-This project demonstrates a complete, auditable TFX workflow orchestrated by
-Airflow. It validates data, applies reusable transformations, trains and logs a
-Keras model, evaluates overall and sliced quality, compares against the latest
-blessed baseline, and gates deployment. Its most important engineering lesson is
-that pipeline success and high aggregate accuracy are necessary but insufficient:
-semantic leakage review, slice analysis, counterfactual inspection, and honest
-limitations are required to judge whether an ML system is trustworthy.
+Interpretation: for this record, FAF contributes little locally or its effect is cancelled by other learned weights. The model therefore lacks the sensitivity that a domain reviewer might expect. More representative data, feature interactions, and a stronger baseline are needed before interpreting this response.
 
-## 10. References
+![Figure 11. Counterfactual 3: flipping family history from yes to no changes 0.5000 to 0.5021 and crosses the 0.50 class threshold.](evidence/counterfactual_family_history.png)
 
-1. Palechor, F. M., & de la Hoz Manotas, A. (2019). *Estimation of Obesity
-   Levels Based On Eating Habits and Physical Condition*. UCI Machine Learning
-   Repository. https://doi.org/10.24432/C5H31Z
-2. TensorFlow. *TFX User Guide*. https://www.tensorflow.org/tfx/guide
-3. TensorFlow. *TensorFlow Data Validation*. https://www.tensorflow.org/tfx/data_validation/get_started
-4. TensorFlow. *TensorFlow Transform*. https://www.tensorflow.org/tfx/transform/get_started
-5. TensorFlow. *TensorFlow Model Analysis*. https://www.tensorflow.org/tfx/model_analysis/get_started
-6. Apache Software Foundation. *Apache Airflow Documentation*. https://airflow.apache.org/docs/
+*Figure 11. Counterfactual 3: flipping family history from yes to no changes 0.5000 to 0.5021 and crosses the 0.50 class threshold.*
 
-## 11. Appendices
+Interpretation: a very small probability change flips the displayed class because the baseline sits almost exactly at the threshold. This is an instability issue: operational decisions near 0.5 should expose probability and uncertainty rather than only a hard class.
 
-- Appendix 1: `MEETING_REGISTER.md`, completed with actual meetings.
-- Appendix 2: Airflow run and task-log screenshots.
-- Appendix 3: TensorBoard screenshots.
-- Appendix 4: TFMA and What-If screenshots.
-- Appendix 5: source-code listing or repository link and team peer evaluation.
+![Figure 12. Partial-dependence diagnostics for Weight, vegetable consumption (FCVC), activity (FAF), and technology-use time (TUE).](evidence/partial_dependence.png)
+
+*Figure 12. Partial-dependence diagnostics for Weight, vegetable consumption (FCVC), activity (FAF), and technology-use time (TUE).*
+
+The Weight curve trends downward over much of its range, reinforcing the counterintuitive local result. FCVC, FAF, and TUE have comparatively modest effects. PDPs average over synthetic feature combinations and correlated inputs, so they are descriptive diagnostics rather than causal evidence. The findings point toward target/data review and interpretable baseline comparison, not post-hoc storytelling around the neural model.
+
+## 9. Research Results and Production Assessment
+
+- Operational result: the corrected Airflow execution completes every TFX component, including Transform and ExampleValidator, with a pushed model artifact.
+- Data result: structural validation passes on both splits, but the inferred schema alone is too permissive for production data-quality governance.
+- Model result: 0.5753 accuracy coexists with 0.4892 AUC and 0.0556 recall; the model is not suitable for decision-making in its current form.
+- Slice result: Female and family-history=yes AUC/recall are materially worse than their comparison slices, which overall accuracy conceals.
+- Training result: growing training metrics without validation AUC improvement suggests overfitting to weak signal.
+- Interpretability result: counterintuitive Weight behavior and threshold-sensitive class flips demonstrate that individual predictions are fragile.
+
+The most important research conclusion is methodological: a technically successful pipeline can still produce an unsuitable model. TFX, TFMA, TensorBoard, and counterfactual analysis supply complementary gates. Airflow success establishes execution reliability; ExampleValidator establishes structural data consistency; TensorBoard describes optimization behavior; TFMA evaluates population and slices; counterfactual analysis tests local sensitivity. None of these alone is sufficient.
+
+## 10. Final Reflection
+
+### 10.1 What did ExampleValidator catch that raw-data inspection would miss?
+
+In this run, ExampleValidator did not catch a defect; it proved that both generated splits conformed to the same machine-readable contract. That is still valuable. A person opening the CSV might notice obvious missing cells or strange strings, but would not systematically confirm every feature's inferred type, required presence, one-value shape, and categorical domain across both pipeline splits. The artifact also makes the result repeatable and linkable in MLMD. The key lesson is that validation is not a one-time visual review. It is an executable contract at the pipeline boundary. However, our zero-anomaly result also exposed a limitation: an inferred schema mostly describes what already exists. In production I would curate numeric ranges, forbidden values, skew/drift tolerances, and business rules so the validator can catch semantically wrong but structurally valid records.
+
+### 10.2 What did TFMA slicing reveal beyond overall accuracy?
+
+The overall accuracy of 0.5753 initially looks better than chance, but slicing changes the interpretation. Female accuracy is 0.6077—higher than the male value of 0.5435—while Female AUC is only 0.4483 and recall is 0.0438. Male AUC is 0.5274 and recall is 0.0651. The family-history=yes group is similarly weak, with recall 0.0325 versus 0.0789 for family-history=no. Accuracy is therefore being influenced by class proportions and the model's tendency to predict the negative class, not by dependable discrimination. TFMA showed that a single overall number could hide both subgroup performance gaps and near-total failure to find positive cases. It also showed why deployment blessing should not rely on accuracy alone.
+
+### 10.3 What did counterfactual analysis reveal about individual predictions?
+
+The experiments revealed instability and unintuitive sensitivity. Increasing Weight by 20 kg reduced the predicted obesity probability, maximizing activity had almost no visible effect, and flipping family history changed the score by only about 0.002 but crossed the 0.5 threshold. Those outcomes prevent a simplistic explanation such as 'higher weight causes a higher model score.' The network combines standardized numeric features and learned categorical embeddings, so local changes interact with an observational correlation structure. The result taught us to distinguish prediction from causation and probability from decision. A hard label hides how close the example is to the threshold. For high-impact use, the interface should show calibrated probability, uncertainty, and the fact that small perturbations can change the decision.
+
+### 10.4 What would change for production deployment?
+
+First, I would replace the permissive inferred schema with a reviewed data contract, add drift/skew checks, and validate data provenance. Second, I would build reproducible train/validation/test partitions or cross-validation instead of relying on a single split and short fixed-step run. Third, I would benchmark logistic regression, calibrated tree models, and class-aware objectives before expanding the neural network. Fourth, promotion would require confidence intervals and minimum AUC/recall by critical slice, not the current modest course thresholds. Fifth, the system would include model registry controls, containerized immutable environments, CI tests, security scanning, canary deployment, rollback, prediction/data monitoring, alert ownership, and periodic fairness review. Sensitive attributes would be governed explicitly: they may be necessary for auditing but should not be used casually as predictors. Finally, subject-matter experts would define the costs of false negatives and false positives and approve the operating threshold.
+
+### 10.5 What are the limitations of the model and data?
+
+The dataset is small, observational, and may not represent the population where a model would be deployed. The binary label is derived from a seven-class obesity category, and the original label had to be excluded to avoid leakage. Features may reflect self-report, synthetic generation, or correlated lifestyle patterns; they do not establish causal relationships. The current model has weak validation discrimination, extremely low recall at 0.5, subgroup differences, and counterintuitive sensitivity. The comparison uses only a few runs, so metric differences can be sampling or optimization noise. The pipeline does not yet quantify confidence intervals, calibration, intersectional slices, temporal drift, or external validity. Therefore the project demonstrates MLOps mechanics and diagnostic reasoning, not a clinically safe obesity assessment tool.
+
+## 11. Conclusion
+
+The project now satisfies the core technical narrative: a reusable TFX pipeline, traceable artifacts, Airflow orchestration, a verified fix for Transform process deadlock, successful ExampleValidator output, TensorBoard training evidence, TFMA slice/fairness analysis, controlled model comparison, and reproducible counterfactual diagnostics. The debugging result is clear: Transform was blocked by an Airflow/TensorFlow process-model incompatibility, while ExampleValidator was healthy once tasks executed normally.
+
+The evaluation result is equally important: execution success did not imply model readiness. Low AUC and recall, slice gaps, and unstable counterfactual behavior rule out production use. The remaining submission tasks are procedural or require authentic team evidence: execute/save the TFMA notebook, capture native WIT UI screenshots if strictly required, fill the cover and meeting register, finalize the ≤8-slide presentation, complete peer evaluation, and package the ZIP/PDF with the required naming convention.
+
+## 12. Assumptions
+
+- The assignment document attached in the repository is the authoritative deliverables list.
+- Obese is the binary target and NObeyesdad is excluded because it is the source label from which Obese was derived.
+- The existing output artifacts and successful Airflow run are representative evidence for this report.
+- Threshold and comparison metrics are prototype diagnostics and are not clinical acceptance criteria.
+- No team names, student numbers, meeting dates, peer evaluations, or final submission naming details were available; placeholders are intentionally not fabricated.
+- Generated plots are clearly distinguished from screenshots of actual Airflow and TensorBoard interfaces.
+
+## 13. References
+
+- COMP315 Term Project. Course assignment document supplied as COMP315 Term Project.docx.
+- TensorFlow. TensorFlow Extended (TFX) documentation. https://www.tensorflow.org/tfx
+- TensorFlow. TensorFlow Model Analysis documentation. https://www.tensorflow.org/tfx/guide/tfma
+- TensorFlow. TensorBoard Scalars dashboard documentation. https://www.tensorflow.org/tensorboard/scalars_and_keras
+- Apache Software Foundation. Apache Airflow documentation. https://airflow.apache.org/docs/
+- Palechor, F. M., and de la Hoz Manotas, A. Dataset for estimation of obesity levels based on eating habits and physical condition. Data in Brief 25 (2019): 104344.
+- Project source code and runtime artifacts in this repository, branch agent/fix-airflow-tfx-deadlock.
+
+## Appendix 1. Meeting Register
+
+Replace the rows below with the team's real records. Do not submit invented meetings.
+
+| Date and time | Attendees | Subjects discussed | Assignments / owner |
+| --- | --- | --- | --- |
+| [TEAM TO COMPLETE] | [TEAM TO COMPLETE] | [TEAM TO COMPLETE] | [TEAM TO COMPLETE] |
+| [TEAM TO COMPLETE] | [TEAM TO COMPLETE] | [TEAM TO COMPLETE] | [TEAM TO COMPLETE] |
+| [TEAM TO COMPLETE] | [TEAM TO COMPLETE] | [TEAM TO COMPLETE] | [TEAM TO COMPLETE] |
+
+## Appendix 2. Evidence Provenance
+
+| Evidence | Type | Source |
+| --- | --- | --- |
+| Airflow DAG and Transform log | Actual browser screenshots | Airflow 2.2.5 UI; successful run debug_exec_runner_20260809T1608 |
+| TensorBoard scalars | Actual browser screenshots | TensorBoard at outputs/obesity_pipeline; Trainer/model_run/80 |
+| ExampleValidator summary | Generated visualization | Binary Anomalies protos in artifact 61; anomaly_info count = 0 |
+| TFMA slice graph | Generated visualization | Evaluator artifact 81 metrics |
+| Model comparison | Generated visualization | Recorded evaluation results for blessed/0.10/0.20 runs |
+| Counterfactual, threshold, PDP plots | Generated visualization | outputs/what_if/*.csv created by counterfactual_analysis.py |
+
+Reproduction commands:
+
+```text
+python report/generate_evidence.py
+python inspect_artifacts.py
+python counterfactual_analysis.py
+tensorboard --logdir outputs/obesity_pipeline
+python -m unittest discover -s tests
+```
