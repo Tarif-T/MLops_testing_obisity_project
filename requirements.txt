@@ -11,3 +11,9 @@ jupyter==1.0.0
 matplotlib==3.5.3
 pandas==1.3.5
 pytest==7.4.4
+# Required by modules/signal_audit.py and the signal_audit_gate component. TFX
+# does not pull scikit-learn in transitively, so without this the component
+# fails at import time. 1.0.2 is the last release supporting Python 3.7, keeps
+# HistGradientBoostingClassifier out of sklearn.experimental, and stays within
+# the numpy<1.24 ceiling that TensorFlow 2.11 imposes.
+scikit-learn==1.0.2
