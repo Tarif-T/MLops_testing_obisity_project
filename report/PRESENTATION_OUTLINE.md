@@ -29,8 +29,12 @@
 
 ## Slide 6 — TFMA and fairness
 
-- Show overall accuracy/AUC and Gender/family-history slices.
-- Show confusion matrix and identify the weakest slice with context.
+- Show the native interactive `render_slicing_metrics` widget for overall,
+  Gender, and family-history slices; use the controls to switch between
+  accuracy, AUC, precision, recall, and example count.
+- Show the native Fairness Indicators widgets and compare TPR, FPR, and FNR.
+- Identify the weakest slice with its sample count and explain why accuracy
+  alone is not sufficient.
 
 ## Slide 7 — What-If findings
 

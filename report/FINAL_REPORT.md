@@ -30,9 +30,9 @@ The attached assignment was treated as the source of truth. The matrix distingui
 | Full all-green Airflow DAG | Complete | Embedded real UI screenshot from successful run |
 | Individual task success log | Complete | Embedded Transform log ending with return code 0 |
 | One-page ExampleValidator summary | Complete | Embedded summary; train/eval anomaly count = 0 |
-| TFMA overall, slices, fairness, two runs | Report evidence complete; notebook gap | Graphs are generated from evaluator and CSV artifacts. notebooks/tfma_analysis.ipynb still has no stored execution outputs. |
+| TFMA overall, slices, fairness, two runs | Notebook wired for native interactive widgets; execution evidence pending | `notebooks/tfma_analysis.ipynb` now renders the required TFMA slicing and fairness widgets, but it must be executed in the course TFX environment and saved with its outputs. |
 | TensorBoard train/validation loss, accuracy, AUC | Complete | Real TensorBoard Scalars screenshots and interpretation |
-| Three counterfactuals + fairness threshold | Substantive analysis complete; UI gap | Three reproducible experiments and threshold graph embedded. They are generated evidence, not native What-If Tool UI screenshots. |
+| Three counterfactuals + fairness threshold | Supporting analysis complete; native UI evidence pending | Three reproducible experiments and threshold table are available. Native What-If Tool screenshots still need to be captured and labelled separately. |
 | Feature distributions / PDPs | Complete | Four partial-dependence plots embedded |
 | Two-to-three-page reflection | Complete | Section 10 answers all five required questions |
 | Cover, TOC, rationale, research, design, conclusion, assumptions, references | Complete | Included in this report |
@@ -40,7 +40,7 @@ The attached assignment was treated as the source of truth. The matrix distingui
 | Presentation ≤ 8 slides | Partial | report/PRESENTATION_OUTLINE.md exists; final slide deck not found |
 | Peer evaluation, ZIP naming, final submission | Not verifiable | Complete outside the repository using the course submission instructions |
 
-Submission warning: do not label the generated counterfactual plots as native What-If Tool screenshots. If the instructor requires the exact widget UI, open the trained SavedModel in WIT, reproduce the same three changes, and replace the three figures. Likewise, execute and save the TFMA notebook before packaging the final ZIP.
+Submission warning: do not label the generated counterfactual plots as native What-If Tool screenshots. Open the trained SavedModel in WIT, reproduce the same three changes, and capture the Performance & Fairness threshold view. Likewise, execute and save the updated TFMA notebook so the native interactive slicing and fairness widgets are present before packaging the final ZIP.
 
 ## 2. Rationale and Scope
 
@@ -160,9 +160,9 @@ Training AUC increases from roughly 0.52 to 0.59 while validation AUC remains ar
 
 ### 7.1 Overall and slice metrics
 
-![Figure 6. TFMA candidate metrics for overall, Gender, and family-history slices from evaluation artifact 81.](evidence/tfma_slice_metrics.png)
+![Figure 6. Supporting summary of TFMA candidate metrics for overall, Gender, and family-history slices from evaluation artifact 81. The authoritative interactive output is rendered in notebooks/tfma_analysis.ipynb.](evidence/tfma_slice_metrics.png)
 
-*Figure 6. TFMA candidate metrics for overall, Gender, and family-history slices from evaluation artifact 81.*
+*Figure 6. Supporting summary of TFMA candidate metrics for overall, Gender, and family-history slices from evaluation artifact 81. The authoritative interactive output is rendered in `notebooks/tfma_analysis.ipynb`.*
 
 | Slice | Count | Accuracy | AUC | Precision | Recall |
 | --- | --- | --- | --- | --- | --- |
@@ -251,9 +251,9 @@ The dataset is small, observational, and may not represent the population where 
 
 ## 11. Conclusion
 
-The project now satisfies the core technical narrative: a reusable TFX pipeline, traceable artifacts, Airflow orchestration, a verified fix for Transform process deadlock, successful ExampleValidator output, TensorBoard training evidence, TFMA slice/fairness analysis, controlled model comparison, and reproducible counterfactual diagnostics. The debugging result is clear: Transform was blocked by an Airflow/TensorFlow process-model incompatibility, while ExampleValidator was healthy once tasks executed normally.
+The project now satisfies the core technical narrative: a reusable TFX pipeline, traceable artifacts, Airflow orchestration, a verified fix for Transform process deadlock, successful ExampleValidator output, TensorBoard training evidence, TFMA slice/fairness analysis, controlled model comparison, and reproducible counterfactual diagnostics. The updated notebook follows the Module 11 lab by rendering native interactive TFMA slicing and fairness widgets. The debugging result is clear: Transform was blocked by an Airflow/TensorFlow process-model incompatibility, while ExampleValidator was healthy once tasks executed normally.
 
-The evaluation result is equally important: execution success did not imply model readiness. Low AUC and recall, slice gaps, and unstable counterfactual behavior rule out production use. The remaining submission tasks are procedural or require authentic team evidence: execute/save the TFMA notebook, capture native WIT UI screenshots if strictly required, fill the cover and meeting register, finalize the ≤8-slide presentation, complete peer evaluation, and package the ZIP/PDF with the required naming convention.
+The evaluation result is equally important: execution success did not imply model readiness. Low AUC and recall, slice gaps, and unstable counterfactual behavior rule out production use. The remaining submission tasks are procedural or require authentic team evidence: execute/save the updated TFMA notebook, capture native WIT UI screenshots, fill the cover and meeting register, finalize the ≤8-slide presentation, complete peer evaluation, and package the ZIP/PDF with the required naming convention.
 
 ## 12. Assumptions
 

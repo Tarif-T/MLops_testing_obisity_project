@@ -95,6 +95,34 @@ does not incorrectly reuse the cached 0.20-dropout model.
 The local runner is the fastest reproducibility check. The same pipeline is
 exposed as an Airflow DAG:
 
+## Module 11 evidence workflow
+
+The Module 11 lab requires the interactive TensorFlow Model Analysis widgets,
+not replacement charts built with Matplotlib. After two successful evaluator
+runs, open `notebooks/tfma_analysis.ipynb` in the course `tfx-env` and execute
+the cells in order. The notebook renders:
+
+- `tfma.view.render_slicing_metrics` for overall, `Gender`, and
+  `family_history_with_overweight` slices;
+- `widget_view.render_fairness_indicator` for both slice columns, with TPR,
+  FPR, and FNR at the configured threshold;
+- the two-run comparison using the earlier and latest evaluator artifacts.
+
+Save the rendered notebook and screenshots under `report/screenshots/`. The
+PNG files in `report/evidence/` are supporting summaries only and must not be
+presented as the native TFMA interactive output.
+
+For the What-If and partial-dependence requirements, run:
+
+```bash
+python counterfactual_analysis.py
+```
+
+Use the generated tables and `outputs/what_if/partial_dependence.html` to
+choose examples, then reproduce Weight, FAF, and family-history changes in the
+native What-If Tool and capture its Performance & Fairness threshold view.
+Do not label the generated CSV/HTML/PNG summaries as native What-If screenshots.
+
 ```bash
 export AIRFLOW_HOME="$PWD/.airflow"
 export AIRFLOW__CORE__DAGS_FOLDER="$PWD/airflow/dags"
